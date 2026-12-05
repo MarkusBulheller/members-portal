@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { apiUrl } from './api';
 import { isPageHidden, type PageActivity, subscribeToPageActivity } from './pageActivity';
 
-export type LivePlanKind = 'stints' | 'team' | 'drivers' | 'event';
+export type LivePlanKind = 'stints' | 'team' | 'drivers' | 'event' | 'telemetry';
 
 /** A change notice from the backend's team-plan SSE stream. It carries no plan data — the page
  * refetches what it shows through the normal REST endpoints. */
