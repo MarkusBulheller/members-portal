@@ -4,10 +4,12 @@ import AchievementsAdminPage from './AchievementsAdminPage';
 import AutoImportAdminPage from './AutoImportAdminPage';
 import DiscordBotSettingsPage from './DiscordBotSettingsPage';
 import IracingTeamsPage from './IracingTeamsPage';
+import RaffleAdminPage from './RaffleAdminPage';
 import TeamHighlightsAdminPage from './TeamHighlightsAdminPage';
 
 const TABS = [
   { slug: 'achievements', label: 'Achievements', Component: AchievementsAdminPage },
+  { slug: 'raffle', label: 'Raffle', Component: RaffleAdminPage },
   { slug: 'iracing-teams', label: 'iRacing teams', Component: IracingTeamsPage },
   { slug: 'auto-import', label: 'Auto-import', Component: AutoImportAdminPage },
   { slug: 'team-highlights', label: 'Team highlights', Component: TeamHighlightsAdminPage },

@@ -32,6 +32,7 @@ const EventsListPage = lazy(() => import('./pages/events/EventsListPage'));
 const EventTeamBuildingPage = lazy(() => import('./pages/events/EventTeamBuildingPage'));
 const EventTeamPlanPage = lazy(() => import('./pages/events/EventTeamPlanPage'));
 const IracingOAuthCallbackPage = lazy(() => import('./pages/iracing/IracingOAuthCallbackPage'));
+const RafflePage = lazy(() => import('./pages/raffle/RafflePage'));
 const RecapPage = lazy(() => import('./pages/recap/RecapPage'));
 const RaceResultDetailPage = lazy(() => import('./pages/results/RaceResultDetailPage'));
 const RaceResultFormPage = lazy(() => import('./pages/results/RaceResultFormPage'));
@@ -86,6 +87,7 @@ function AppRoutes() {
               <Route path="/results/:id" element={<RaceResultDetailPage />} />
 
               <Route path="/recap" element={<RecapPage />} />
+              <Route path="/raffle" element={<RafflePage />} />
 
               <Route element={<RequireAdmin />}>
                 <Route path="/events/new" element={<EventFormPage />} />

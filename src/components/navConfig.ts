@@ -27,6 +27,7 @@ export const navGroups: NavGroup[] = [
       { label: 'Events', to: '/events', icon: 'events', badgeKey: 'openSignups' },
       { label: 'Results', to: '/results', icon: 'results' },
       { label: 'Recap', to: '/recap', icon: 'recap' },
+      { label: 'Raffle', to: '/raffle', icon: 'raffle' },
     ],
   },
   {
