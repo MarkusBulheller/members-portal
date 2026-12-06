@@ -40,6 +40,9 @@ export interface TelemetrySnapshot {
       source: FuelSource | null;
       capacity: number;
       avgPerLap: number | null;
+      /** Litres of the last lap and of the most a lap has taken (newer apps). */
+      lastPerLap?: number | null;
+      maxPerLap?: number | null;
       lapsOfFuel: number | null;
       lapsToGo: number | null;
       raceLapsEstimate: number | null;
