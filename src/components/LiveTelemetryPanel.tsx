@@ -13,6 +13,7 @@ import {
   STALE_AFTER_SECONDS,
   type StintComparison,
 } from '../lib/telemetryView';
+import { MIN_CLEAN_LAPS_LIVE } from '../lib/replan';
 import type { TeamTelemetry } from '../types/telemetry';
 
 function formatClock(ms: number | null): string {
@@ -35,6 +36,7 @@ export default function LiveTelemetryPanel({
   planned,
   onReplan,
   replanBlockedReason = null,
+  liveNumbers,
 }: {
   telemetry: TeamTelemetry;
   planned: PlannedStintSummary[];
@@ -42,6 +44,8 @@ export default function LiveTelemetryPanel({
   onReplan?: () => void;
   /** Why re-planning isn't possible yet, if it isn't. */
   replanBlockedReason?: string | null;
+  /** The switch that lets the plan use the lap time and fuel use measured so far (saves nothing). */
+  liveNumbers?: { enabled: boolean; active: boolean; lapTime: number | null; fuelPerLap: number | null; onToggle: (on: boolean) => void };
 }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -108,6 +112,25 @@ export default function LiveTelemetryPanel({
         )}
         </div>
       </div>
+
+      {liveNumbers && session.isRace && (
+        <label className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px]">
+          <input
+            type="checkbox"
+            checked={liveNumbers.enabled}
+            onChange={(e) => liveNumbers.onToggle(e.target.checked)}
+            className="h-4 w-4 accent-[var(--color-w2w-red)]"
+          />
+          <span className="font-semibold text-ds-ink">Plan uses live numbers</span>
+          <span className="text-ds-muted">
+            {!liveNumbers.enabled
+              ? 'Off: the plan uses the saved lap time and fuel use.'
+              : liveNumbers.active
+                ? `The stints still to come use ${formatLapTime(liveNumbers.lapTime)} and ${formatLiters(liveNumbers.fuelPerLap, 2)} per lap, measured so far. Nothing is saved.`
+                : `On: starts once the car has ${MIN_CLEAN_LAPS_LIVE} clean laps and a fuel reading.`}
+          </span>
+        </label>
+      )}
 
       <dl className="m-0 grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(130px, 100%), 1fr))' }}>
         {tiles.map((tile) => (

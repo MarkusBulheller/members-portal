@@ -74,7 +74,7 @@ import type { PlannedStintSummary } from '../../lib/telemetryView';
 import type { TelemetryHistory } from '../../types/telemetry';
 import PaceHistoryCard from '../../components/PaceHistoryCard';
 import ReplanModal, { type ReplanPreview } from '../../components/ReplanModal';
-import { actualPace, normalUsageFromMeasured } from '../../lib/replan';
+import { actualPace, MIN_CLEAN_LAPS_LIVE, normalUsageFromMeasured } from '../../lib/replan';
 
 /** One computed row of the stint schedule — everything derived from a stint plus its live inputs
  * (driver pace/fuel, weather, settings). Named so a locked row's snapshot can be cached and
@@ -2262,33 +2262,98 @@ export default function EventTeamPlanPage() {
   const targetEndMs = raceStartMs !== null ? raceStartMs + raceLengthMinutes * 60_000 : null;
   const raceLiveNow = raceStartMs !== null && targetEndMs !== null && nowMs >= raceStartMs && nowMs < targetEndMs;
 
+  // The pace and fuel measured in the stints driven so far (live telemetry).
+  const replanPace = useMemo(
+    () =>
+      telemetry
+        ? actualPace(
+            telemetry.stints.map((st) => ({
+              driverUserId: st.driverUserId,
+              avgLapTime: st.avgLapTime,
+              cleanLaps: st.cleanLaps,
+              fuelPerLap: st.fuelPerLap,
+              fuelPerLapSource: st.fuelPerLapSource,
+              laps: st.laps,
+            })),
+          )
+        : null,
+    [telemetry],
+  );
+
+  // Live numbers: while a race session is being sent, the stints still to come are calculated with the lap
+  // time and fuel use measured so far (the same figures "Re-plan from actuals" would save). Nothing is saved
+  // by this; a switch (remembered per team in this browser) turns it off.
+  const [liveNumbersOn, setLiveNumbersOn] = useState(() => {
+    try {
+      return !teamId || localStorage.getItem(`w2w.plan.live-numbers.${teamId}`) !== 'off';
+    } catch {
+      return true;
+    }
+  });
+  const toggleLiveNumbers = useCallback(
+    (on: boolean) => {
+      setLiveNumbersOn(on);
+      try {
+        if (teamId) localStorage.setItem(`w2w.plan.live-numbers.${teamId}`, on ? 'on' : 'off');
+      } catch {
+        // storage unavailable: the switch still works for this visit
+      }
+    },
+    [teamId],
+  );
+  const measuredPlanInputs = useMemo(() => {
+    if (!replanPace || replanPace.team.lapTime === null || replanPace.team.fuelPerLap === null || replanPace.team.cleanLaps < MIN_CLEAN_LAPS_LIVE) return null;
+    const driverSettings: Record<string, EventTeamDriverSettings> = { ...driverSettingsByUserId };
+    for (const [userId, pace] of replanPace.drivers) {
+      const existing = driverSettingsByUserId[userId];
+      const ownSave = parseDecimal(existing?.fuelSavePercent ?? null);
+      driverSettings[userId] = {
+        id: existing?.id ?? `live-${userId}`,
+        eventTeamId: teamId ?? '',
+        userId,
+        lapTimeDrySeconds: pace.lapTime !== null ? String(pace.lapTime) : (existing?.lapTimeDrySeconds ?? null),
+        lapTimeWetSeconds: existing?.lapTimeWetSeconds ?? null,
+        fuelUsagePerLapLiters:
+          pace.fuelPerLap !== null ? String(normalUsageFromMeasured(pace.fuelPerLap, ownSave ?? fuelSavePercent)) : (existing?.fuelUsagePerLapLiters ?? null),
+        fuelSavePercent: existing?.fuelSavePercent ?? null,
+      };
+    }
+    return {
+      lapTime: replanPace.team.lapTime,
+      fuelUsagePerLap: normalUsageFromMeasured(replanPace.team.fuelPerLap, fuelSavePercent),
+      driverSettings,
+    };
+  }, [replanPace, driverSettingsByUserId, fuelSavePercent, teamId]);
+  // A race session whose data arrived in the last ten minutes.
+  const liveRaceActive = Boolean(telemetry?.state?.snapshot.session.isRace && nowMs - Date.parse(telemetry.state.receivedAt) < 10 * 60_000);
+  const liveNumbers = liveNumbersOn && liveRaceActive ? measuredPlanInputs : null;
+
   // The schedule cascade — memoised on its real inputs only. The clock (nowMs) is deliberately not
   // one of them: it never changes a row, only which rows count as active/locked.
-  const plan = useMemo(
-    () =>
-      computePlan({
-        stints,
-        frozen: frozenRowsRef.current,
-        raceStartMs,
-        timeslotStartMs,
-        targetEndMs,
-        refuelMinutes,
-        driveMinutes,
-        tyreMinutes,
-        isLmu,
-        tyreSecondsRaw,
-        partialTyreSeconds,
-        weatherPoints,
-        driverSettingsByUserId,
-        lapTimeDrySeconds,
-        lapTimeWetSeconds,
-        fuelUsagePerLap,
-        tankCapacityLiters,
-        formationLapFuelLiters,
-        fuelSavePercent,
-        finishMarginLaps,
-        planDriverById,
-      }),
+  const planInputs = useMemo<PlanInputs>(
+    () => ({
+      stints,
+      frozen: frozenRowsRef.current,
+      raceStartMs,
+      timeslotStartMs,
+      targetEndMs,
+      refuelMinutes,
+      driveMinutes,
+      tyreMinutes,
+      isLmu,
+      tyreSecondsRaw,
+      partialTyreSeconds,
+      weatherPoints,
+      driverSettingsByUserId,
+      lapTimeDrySeconds,
+      lapTimeWetSeconds,
+      fuelUsagePerLap,
+      tankCapacityLiters,
+      formationLapFuelLiters,
+      fuelSavePercent,
+      finishMarginLaps,
+      planDriverById,
+    }),
     [
       stints,
       raceStartMs,
@@ -2312,6 +2377,17 @@ export default function EventTeamPlanPage() {
       planDriverById,
     ],
   );
+  const plan = useMemo(
+    () =>
+      computePlan(
+        liveNumbers
+          ? { ...planInputs, lapTimeDrySeconds: liveNumbers.lapTime, fuelUsagePerLap: liveNumbers.fuelUsagePerLap, driverSettingsByUserId: liveNumbers.driverSettings }
+          : planInputs,
+      ),
+    [planInputs, liveNumbers],
+  );
+  // The saved plan, without the live numbers: what the live panel and the re-plan preview compare against.
+  const basePlan = useMemo(() => (liveNumbers ? computePlan(planInputs) : null), [planInputs, liveNumbers]);
   const {
     rows,
     displayRows,
@@ -2845,7 +2921,7 @@ export default function EventTeamPlanPage() {
   );
   const plannedForTelemetry = useMemo<PlannedStintSummary[]>(
     () =>
-      displayRows.map(({ stint, estLaps, lapTimeSeconds, fuelUsagePerLap, startMs, plannedStartMs }) => ({
+      (basePlan ?? plan).displayRows.map(({ stint, estLaps, lapTimeSeconds, fuelUsagePerLap, startMs, plannedStartMs }) => ({
         stintId: stint.id,
         driverUserId: stint.driverUserId,
         driverLabel: stint.driverUserId ? (driverNames[stint.driverUserId] ?? 'Unknown driver') : 'No driver',
@@ -2854,7 +2930,7 @@ export default function EventTeamPlanPage() {
         fuelUsagePerLap: fuelUsagePerLap ?? null,
         startMs: plannedStartMs ?? startMs,
       })),
-    [displayRows, driverNames],
+    [basePlan, plan, driverNames],
   );
   // Pace from earlier races with this car on this track (stored live laps), offered before the race.
   const [paceHistory, setPaceHistory] = useState<TelemetryHistory | null>(null);
@@ -2895,22 +2971,6 @@ export default function EventTeamPlanPage() {
 
   // "Re-plan from actuals": the preview runs the normal plan calculation with the new lengths and figures.
   const [replanPreview, setReplanPreview] = useState<{ preview: ReplanPreview; apply: () => Promise<void> } | null>(null);
-  const replanPace = useMemo(
-    () =>
-      telemetry
-        ? actualPace(
-            telemetry.stints.map((st) => ({
-              driverUserId: st.driverUserId,
-              avgLapTime: st.avgLapTime,
-              cleanLaps: st.cleanLaps,
-              fuelPerLap: st.fuelPerLap,
-              fuelPerLapSource: st.fuelPerLapSource,
-              laps: st.laps,
-            })),
-          )
-        : null,
-    [telemetry],
-  );
   const replanBlockedReason =
     !replanPace || replanPace.team.lapTime === null
       ? 'Needs a few clean laps from the car first'
@@ -2923,8 +2983,9 @@ export default function EventTeamPlanPage() {
   const openReplan = () => {
     if (!id || !teamId || !replanPace || replanBlockedReason || tankCapacityLiters === null) return;
     const { team: measured, drivers: measuredDrivers } = replanPace;
+    const oldPlan = basePlan ?? plan;
     let currentIndex = -1;
-    rows.forEach((row, i) => {
+    oldPlan.rows.forEach((row, i) => {
       if (row.stint.actualStartAt) currentIndex = i;
     });
 
@@ -2973,7 +3034,7 @@ export default function EventTeamPlanPage() {
 
     setReplanPreview({
       preview: {
-        rows: rows.map((row, index) => {
+        rows: oldPlan.rows.map((row, index) => {
           const next = newRowById.get(row.stint.id);
           const newMinutes = next?.durationMinutes ?? row.durationMinutes;
           const finished = frozenRowsRef.current.has(row.stint.id) || (currentIndex !== -1 && index < currentIndex);
@@ -2997,7 +3058,7 @@ export default function EventTeamPlanPage() {
           fuelEstimated: measured.fuelPerLapSource === 'estimated',
         },
         drivers: [...measuredDrivers.entries()].map(([userId, pace]) => ({ name: driverNames[userId] ?? 'Driver', lapTime: pace.lapTime, fuelPerLap: pace.fuelPerLap })),
-        oldStops: Math.max(0, displayRows.length - 1),
+        oldStops: Math.max(0, oldPlan.displayRows.length - 1),
         newStops: Math.max(0, preview.displayRows.length - 1),
         needsMoreStints: preview.plannedMinutes < raceLengthMinutes - 0.5,
         leftOverStints: preview.orphanedRows.length,
@@ -3034,19 +3095,24 @@ export default function EventTeamPlanPage() {
   const tyresLeft = tyreLimit !== null ? Math.max(0, tyreLimit - tyresUsedTotal) : 0;
   const tyreTone =
     tyreLimit === null ? '' : tyresOver > 0 ? 'text-ds-danger' : tyresUsedTotal >= tyreLimit * 0.9 ? 'text-ds-warn' : '';
+  // With the live numbers on, a tank lasts as many laps as the measured fuel use allows.
+  const tileMaxStintLaps =
+    liveNumbers && tankCapacityLiters !== null
+      ? Math.floor(tankCapacityLiters / savedFuelUsage(liveNumbers.fuelUsagePerLap, fuelSavePercent))
+      : maxStintLaps;
   const summaryTiles = useMemo<{ label: string; value: string; className?: string }[]>(
     () => [
       { label: 'Stints', value: String(displayRows.length) },
       { label: 'Pit stops', value: String(Math.max(0, displayRows.length - 1)) },
       { label: 'Est. laps', value: String(displayRows.reduce((sum, r) => sum + (r.estLaps ?? 0), 0)) },
-      { label: 'Laps / tank', value: maxStintLaps !== null ? String(maxStintLaps) : '—' },
+      { label: 'Laps / tank', value: tileMaxStintLaps !== null ? String(tileMaxStintLaps) : '—' },
       { label: 'Chequered flag', value: targetEndMs !== null ? formatClockMs(targetEndMs) : '—' },
       { label: 'Drivers', value: String(planDrivers.length) },
       ...(tyreLimit !== null
         ? [{ label: 'Tyres used', value: `${tyresUsedTotal} / ${tyreLimit}`, className: tyreTone }]
         : []),
     ],
-    [displayRows, maxStintLaps, targetEndMs, planDrivers.length, tyreLimit, tyresUsedTotal, tyreTone],
+    [displayRows, tileMaxStintLaps, targetEndMs, planDrivers.length, tyreLimit, tyresUsedTotal, tyreTone],
   );
 
   // The availability tab's grid rows: members who flagged this timeslot plus every guest/dummy,
@@ -3328,6 +3394,13 @@ export default function EventTeamPlanPage() {
           planned={plannedForTelemetry}
           onReplan={canManage ? openReplan : undefined}
           replanBlockedReason={replanBlockedReason}
+          liveNumbers={{
+            enabled: liveNumbersOn,
+            active: liveNumbers !== null,
+            lapTime: replanPace?.team.lapTime ?? null,
+            fuelPerLap: replanPace?.team.fuelPerLap ?? null,
+            onToggle: toggleLiveNumbers,
+          }}
         />
       )}
       {replanPreview && <ReplanModal preview={replanPreview.preview} onConfirm={replanPreview.apply} onClose={() => setReplanPreview(null)} />}

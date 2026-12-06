@@ -6,6 +6,9 @@
 /** A driver's own figures are used once they have this many clean laps; otherwise the team's. */
 export const MIN_CLEAN_LAPS_PER_DRIVER = 3;
 
+/** The plan works with the live numbers once the car has this many clean laps (fewer would be noise). */
+export const MIN_CLEAN_LAPS_LIVE = 5;
+
 export interface StintPace {
   driverUserId: string | null;
   avgLapTime: number | null;
