@@ -37,6 +37,7 @@ export default function LiveTelemetryPanel({
   onReplan,
   replanBlockedReason = null,
   liveNumbers,
+  raceMode = true,
 }: {
   telemetry: TeamTelemetry;
   planned: PlannedStintSummary[];
@@ -46,6 +47,8 @@ export default function LiveTelemetryPanel({
   replanBlockedReason?: string | null;
   /** The switch that lets the plan use the lap time and fuel use measured so far (saves nothing). */
   liveNumbers?: { enabled: boolean; active: boolean; lapTime: number | null; fuelPerLap: number | null; onToggle: (on: boolean) => void };
+  /** Race mode of the team: only then do stints start by themselves at a driver change or a stop. */
+  raceMode?: boolean;
 }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -113,7 +116,7 @@ export default function LiveTelemetryPanel({
         </div>
       </div>
 
-      {liveNumbers && session.isRace && (
+      {liveNumbers && (
         <label className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px]">
           <input
             type="checkbox"
@@ -125,11 +128,19 @@ export default function LiveTelemetryPanel({
           <span className="text-ds-muted">
             {!liveNumbers.enabled
               ? 'Off: the plan uses the saved lap time and fuel use.'
-              : liveNumbers.active
+              : !session.isRace
+                ? `Waiting for a race session: the car is in "${session.type}" right now.`
+                : liveNumbers.active
                 ? `The stints still to come use ${formatLapTime(liveNumbers.lapTime)} and ${formatLiters(liveNumbers.fuelPerLap, 2)} per lap, measured so far. Nothing is saved.`
                 : `On: starts once the car has ${MIN_CLEAN_LAPS_LIVE} clean laps and a fuel reading.`}
           </span>
         </label>
+      )}
+
+      {session.isRace && !raceMode && (
+        <p className="m-0 text-[13px] text-ds-muted">
+          Race mode is off, so the next stint is not started by itself when the driver changes or the car comes out of a stop. Switch Race mode on at the top of the page.
+        </p>
       )}
 
       <dl className="m-0 grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(130px, 100%), 1fr))' }}>

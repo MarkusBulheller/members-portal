@@ -3394,6 +3394,7 @@ export default function EventTeamPlanPage() {
           planned={plannedForTelemetry}
           onReplan={canManage ? openReplan : undefined}
           replanBlockedReason={replanBlockedReason}
+          raceMode={raceMode}
           liveNumbers={{
             enabled: liveNumbersOn,
             active: liveNumbers !== null,
