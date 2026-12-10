@@ -74,7 +74,7 @@ import type { PlannedStintSummary } from '../../lib/telemetryView';
 import type { TelemetryHistory } from '../../types/telemetry';
 import PaceHistoryCard from '../../components/PaceHistoryCard';
 import ReplanModal, { type ReplanPreview } from '../../components/ReplanModal';
-import { actualPace, MIN_CLEAN_LAPS_LIVE, normalUsageFromMeasured } from '../../lib/replan';
+import { actualPace, liveDriverPace, livePaceKey, normalUsageFromMeasured } from '../../lib/replan';
 
 /** One computed row of the stint schedule — everything derived from a stint plus its live inputs
  * (driver pace/fuel, weather, settings). Named so a locked row's snapshot can be cached and
@@ -1072,6 +1072,9 @@ interface PlanInputs {
   /** Laps of extra fuel the closing stint carries. */
   finishMarginLaps: number;
   planDriverById: ReadonlyMap<string, PlanDriver>;
+  /** Live numbers (unsaved): a driver's measured lap time and normal fuel use, keyed by livePaceKey(driver,
+   * wet). Used only for that driver's stints in the same conditions. */
+  livePace?: ReadonlyMap<string, { lapTime: number; fuelUsagePerLap: number | null }>;
 }
 
 interface PlanResult {
@@ -1114,6 +1117,7 @@ function computePlan(input: PlanInputs): PlanResult {
     fuelSavePercent,
     finishMarginLaps,
     planDriverById,
+    livePace,
   } = input;
 
   /** Tyre portion of the stop before `stint`, in minutes. iRacing: the all-or-nothing tyreChange
@@ -1172,12 +1176,16 @@ function computePlan(input: PlanInputs): PlanResult {
       const driverSettingsForStint = stint.driverUserId ? driverSettingsByUserId[stint.driverUserId] : undefined;
       const driverLapTimeDry = parseDecimal(driverSettingsForStint?.lapTimeDrySeconds ?? null);
       const driverLapTimeWet = parseDecimal(driverSettingsForStint?.lapTimeWetSeconds ?? null);
-      const effectiveLapTime = isWetStint
-        ? (driverLapTimeWet ?? lapTimeWetSeconds ?? driverLapTimeDry ?? lapTimeDrySeconds)
-        : (driverLapTimeDry ?? lapTimeDrySeconds);
+      // Live numbers measured for this driver in these conditions win over the saved figures.
+      const live = stint.driverUserId ? livePace?.get(livePaceKey(stint.driverUserId, isWetStint)) : undefined;
+      const effectiveLapTime =
+        live?.lapTime ??
+        (isWetStint
+          ? (driverLapTimeWet ?? lapTimeWetSeconds ?? driverLapTimeDry ?? lapTimeDrySeconds)
+          : (driverLapTimeDry ?? lapTimeDrySeconds));
 
       const driverFuelUsage = parseDecimal(driverSettingsForStint?.fuelUsagePerLapLiters ?? null);
-      const normalFuelUsage = driverFuelUsage ?? fuelUsagePerLap;
+      const normalFuelUsage = live?.fuelUsagePerLap ?? driverFuelUsage ?? fuelUsagePerLap;
       // A driver's own saving (0 = cannot save) replaces the team's.
       const savePercent = parseDecimal(driverSettingsForStint?.fuelSavePercent ?? null) ?? fuelSavePercent;
       const effectiveFuelUsage = normalFuelUsage !== null ? savedFuelUsage(normalFuelUsage, savePercent) : null;
@@ -2301,32 +2309,6 @@ export default function EventTeamPlanPage() {
     },
     [teamId],
   );
-  const measuredPlanInputs = useMemo(() => {
-    if (!replanPace || replanPace.team.lapTime === null || replanPace.team.fuelPerLap === null || replanPace.team.cleanLaps < MIN_CLEAN_LAPS_LIVE) return null;
-    const driverSettings: Record<string, EventTeamDriverSettings> = { ...driverSettingsByUserId };
-    for (const [userId, pace] of replanPace.drivers) {
-      const existing = driverSettingsByUserId[userId];
-      const ownSave = parseDecimal(existing?.fuelSavePercent ?? null);
-      driverSettings[userId] = {
-        id: existing?.id ?? `live-${userId}`,
-        eventTeamId: teamId ?? '',
-        userId,
-        lapTimeDrySeconds: pace.lapTime !== null ? String(pace.lapTime) : (existing?.lapTimeDrySeconds ?? null),
-        lapTimeWetSeconds: existing?.lapTimeWetSeconds ?? null,
-        fuelUsagePerLapLiters:
-          pace.fuelPerLap !== null ? String(normalUsageFromMeasured(pace.fuelPerLap, ownSave ?? fuelSavePercent)) : (existing?.fuelUsagePerLapLiters ?? null),
-        fuelSavePercent: existing?.fuelSavePercent ?? null,
-      };
-    }
-    return {
-      lapTime: replanPace.team.lapTime,
-      fuelUsagePerLap: normalUsageFromMeasured(replanPace.team.fuelPerLap, fuelSavePercent),
-      driverSettings,
-    };
-  }, [replanPace, driverSettingsByUserId, fuelSavePercent, teamId]);
-  // A race session whose data arrived in the last ten minutes.
-  const liveRaceActive = Boolean(telemetry?.state?.snapshot.session.isRace && nowMs - Date.parse(telemetry.state.receivedAt) < 10 * 60_000);
-  const liveNumbers = liveNumbersOn && liveRaceActive ? measuredPlanInputs : null;
 
   // The schedule cascade — memoised on its real inputs only. The clock (nowMs) is deliberately not
   // one of them: it never changes a row, only which rows count as active/locked.
@@ -2377,17 +2359,47 @@ export default function EventTeamPlanPage() {
       planDriverById,
     ],
   );
-  const plan = useMemo(
+  // The plan from the saved figures only.
+  const savedPlan = useMemo(() => computePlan(planInputs), [planInputs]);
+
+  // Each driver's own pace measured so far, separately for dry and wet stints: a stint driven counts as wet when
+  // the plan has it wet (forecast or the stint's own wet/dry switch). The stints are matched in order, like the
+  // live panel's comparison.
+  const livePaces = useMemo(
     () =>
-      computePlan(
-        liveNumbers
-          ? { ...planInputs, lapTimeDrySeconds: liveNumbers.lapTime, fuelUsagePerLap: liveNumbers.fuelUsagePerLap, driverSettingsByUserId: liveNumbers.driverSettings }
-          : planInputs,
-      ),
-    [planInputs, liveNumbers],
+      telemetry
+        ? liveDriverPace(
+            telemetry.stints.map((st, i) => ({
+              driverUserId: st.driverUserId,
+              avgLapTime: st.avgLapTime,
+              cleanLaps: st.cleanLaps,
+              fuelPerLap: st.fuelPerLap,
+              fuelPerLapSource: st.fuelPerLapSource,
+              laps: st.laps,
+              wet: savedPlan.rows[i]?.isWetStint ?? null,
+            })),
+          )
+        : [],
+    [telemetry, savedPlan],
   );
+  // A race session whose data arrived in the last ten minutes.
+  const liveRaceActive = Boolean(telemetry?.state?.snapshot.session.isRace && nowMs - Date.parse(telemetry.state.receivedAt) < 10 * 60_000);
+  const liveNumbers = useMemo(() => {
+    if (!liveNumbersOn || !liveRaceActive || livePaces.length === 0) return null;
+    const map = new Map<string, { lapTime: number; fuelUsagePerLap: number | null }>();
+    for (const pace of livePaces) {
+      const ownSave = parseDecimal(driverSettingsByUserId[pace.userId]?.fuelSavePercent ?? null);
+      map.set(livePaceKey(pace.userId, pace.wet), {
+        lapTime: pace.lapTime,
+        fuelUsagePerLap: pace.fuelPerLap !== null ? normalUsageFromMeasured(pace.fuelPerLap, ownSave ?? fuelSavePercent) : null,
+      });
+    }
+    return map;
+  }, [liveNumbersOn, liveRaceActive, livePaces, driverSettingsByUserId, fuelSavePercent]);
+
+  const plan = useMemo(() => (liveNumbers ? computePlan({ ...planInputs, livePace: liveNumbers }) : savedPlan), [planInputs, liveNumbers, savedPlan]);
   // The saved plan, without the live numbers: what the live panel and the re-plan preview compare against.
-  const basePlan = useMemo(() => (liveNumbers ? computePlan(planInputs) : null), [planInputs, liveNumbers]);
+  const basePlan = liveNumbers ? savedPlan : null;
   const {
     rows,
     displayRows,
@@ -3095,11 +3107,8 @@ export default function EventTeamPlanPage() {
   const tyresLeft = tyreLimit !== null ? Math.max(0, tyreLimit - tyresUsedTotal) : 0;
   const tyreTone =
     tyreLimit === null ? '' : tyresOver > 0 ? 'text-ds-danger' : tyresUsedTotal >= tyreLimit * 0.9 ? 'text-ds-warn' : '';
-  // With the live numbers on, a tank lasts as many laps as the measured fuel use allows.
-  const tileMaxStintLaps =
-    liveNumbers && tankCapacityLiters !== null
-      ? Math.floor(tankCapacityLiters / savedFuelUsage(liveNumbers.fuelUsagePerLap, fuelSavePercent))
-      : maxStintLaps;
+  // The team's planned laps per tank (live numbers are per driver, they don't change the team figure).
+  const tileMaxStintLaps = maxStintLaps;
   const summaryTiles = useMemo<{ label: string; value: string; className?: string }[]>(
     () => [
       { label: 'Stints', value: String(displayRows.length) },
@@ -3398,8 +3407,7 @@ export default function EventTeamPlanPage() {
           liveNumbers={{
             enabled: liveNumbersOn,
             active: liveNumbers !== null,
-            lapTime: replanPace?.team.lapTime ?? null,
-            fuelPerLap: replanPace?.team.fuelPerLap ?? null,
+            drivers: livePaces.map((pace) => ({ name: driverNames[pace.userId] ?? 'Driver', wet: pace.wet, lapTime: pace.lapTime, fuelPerLap: pace.fuelPerLap })),
             onToggle: toggleLiveNumbers,
           }}
         />

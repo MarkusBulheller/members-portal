@@ -71,3 +71,34 @@ export function normalUsageFromMeasured(measuredPerLap: number, savePercent: num
   const factor = 1 - Math.min(Math.max(savePercent, 0), 50) / 100;
   return round(measuredPerLap / factor, 3);
 }
+
+/** Key of a driver's live pace in one kind of conditions. */
+export function livePaceKey(userId: string, wet: boolean): string {
+  return `${userId}|${wet ? 'wet' : 'dry'}`;
+}
+
+export interface LiveDriverPace extends Pace {
+  userId: string;
+  wet: boolean;
+  lapTime: number;
+}
+
+/** Live numbers: each driver's own pace, separately for the dry and the wet stints they drove, once there are
+ * MIN_CLEAN_LAPS_LIVE clean laps of it. A driver's measured numbers only ever stand in for that same driver in
+ * the same conditions; stints in unknown conditions don't count. */
+export function liveDriverPace(stints: (StintPace & { wet: boolean | null })[]): LiveDriverPace[] {
+  const groups = new Map<string, { userId: string; wet: boolean; stints: StintPace[] }>();
+  for (const s of stints) {
+    if (!s.driverUserId || s.wet === null) continue;
+    const key = livePaceKey(s.driverUserId, s.wet);
+    const group = groups.get(key) ?? { userId: s.driverUserId, wet: s.wet, stints: [] };
+    group.stints.push(s);
+    groups.set(key, group);
+  }
+  const result: LiveDriverPace[] = [];
+  for (const { userId, wet, stints: own } of groups.values()) {
+    const pace = poolPace(own);
+    if (pace.lapTime !== null && pace.cleanLaps >= MIN_CLEAN_LAPS_LIVE) result.push({ ...pace, lapTime: pace.lapTime, userId, wet });
+  }
+  return result;
+}

@@ -46,7 +46,13 @@ export default function LiveTelemetryPanel({
   /** Why re-planning isn't possible yet, if it isn't. */
   replanBlockedReason?: string | null;
   /** The switch that lets the plan use the lap time and fuel use measured so far (saves nothing). */
-  liveNumbers?: { enabled: boolean; active: boolean; lapTime: number | null; fuelPerLap: number | null; onToggle: (on: boolean) => void };
+  liveNumbers?: {
+    enabled: boolean;
+    active: boolean;
+    /** Each driver's measured pace per conditions that the plan uses for their own stints. */
+    drivers: { name: string; wet: boolean; lapTime: number; fuelPerLap: number | null }[];
+    onToggle: (on: boolean) => void;
+  };
   /** Race mode of the team: only then do stints start by themselves at a driver change or a stop. */
   raceMode?: boolean;
 }) {
@@ -131,8 +137,10 @@ export default function LiveTelemetryPanel({
               : !session.isRace
                 ? `Waiting for a race session: the car is in "${session.type}" right now.`
                 : liveNumbers.active
-                ? `The stints still to come use ${formatLapTime(liveNumbers.lapTime)} and ${formatLiters(liveNumbers.fuelPerLap, 2)} per lap, measured so far. Nothing is saved.`
-                : `On: starts once the car has ${MIN_CLEAN_LAPS_LIVE} clean laps and a fuel reading.`}
+                ? `Each driver's stints still to come use their own numbers measured so far, only in the same conditions: ${liveNumbers.drivers
+                    .map((d) => `${d.name} (${d.wet ? 'wet' : 'dry'}) ${formatLapTime(d.lapTime)}${d.fuelPerLap !== null ? `, ${formatLiters(d.fuelPerLap, 2)} per lap` : ''}`)
+                    .join('; ')}. Everyone else keeps the saved numbers. Nothing is saved.`
+                : `On: a driver's stints use their own measured numbers once they have ${MIN_CLEAN_LAPS_LIVE} clean laps in the same conditions (dry or wet).`}
           </span>
         </label>
       )}
