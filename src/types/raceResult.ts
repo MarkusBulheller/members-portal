@@ -77,3 +77,48 @@ export interface RaceStory {
   firstLap: number;
   lastLap: number;
 }
+
+/** How a stint ended: another driver took over, the same driver went on after a refuel, or the race ended. */
+export type StintEnd = 'driver-change' | 'refuel' | 'finish';
+export type TelemetryFuelSource = 'real' | 'estimated';
+
+/** GET /race-results/:id/stint-report (members only): the race stint by stint and driver by driver from the
+ * live laps. Times in seconds; spread is the standard deviation of the clean laps. */
+export interface StintReport {
+  stints: {
+    number: number;
+    driverCustId: number | null;
+    driverName: string;
+    fromLap: number;
+    toLap: number;
+    laps: number;
+    durationSeconds: number | null;
+    avgLapTime: number | null;
+    bestLapTime: number | null;
+    spread: number | null;
+    cleanLaps: number;
+    fuelPerLap: number | null;
+    fuelPerLapSource: TelemetryFuelSource | null;
+    endedWith: StintEnd;
+    extraPitTrips: number;
+  }[];
+  drivers: {
+    driverCustId: number | null;
+    driverName: string;
+    driverProfileId: string | null;
+    stints: number;
+    laps: number;
+    drivenSeconds: number;
+    avgLapTime: number | null;
+    bestLapTime: number | null;
+    spread: number | null;
+    cleanLaps: number;
+    fuelPerLap: number | null;
+    fuelPerLapSource: TelemetryFuelSource | null;
+    /** Seconds against the team's average clean lap (negative = faster). */
+    lapDelta: number | null;
+    /** Fraction against the team's fuel per lap (0.02 = 2% more). */
+    fuelDelta: number | null;
+  }[];
+  team: { avgLapTime: number | null; fuelPerLap: number | null; fuelPerLapSource: TelemetryFuelSource | null; laps: number };
+}

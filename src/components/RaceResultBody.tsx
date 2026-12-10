@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import LapScatterChart from './LapScatterChart';
 import LapTimeBoxPlot from './LapTimeBoxPlot';
 import RaceStoryChart, { RaceStoryStopKey } from './RaceStoryChart';
+import StintReportSection from './StintReportSection';
 import { formatRaceDate, positionLabel } from './RaceResultRow';
 import { formatShortDate } from '../lib/formatShortDate';
 import { buildLapScatter, formatLapSeconds, ordinal } from '../lib/lapScatter';
@@ -15,7 +16,7 @@ import {
   stintDurationMs,
   type Stint,
 } from '../lib/stints';
-import type { RaceResult, RaceResultLap, RaceStory } from '../types/raceResult';
+import type { RaceResult, RaceResultLap, RaceStory, StintReport } from '../types/raceResult';
 
 const PODIUM_BG: Record<number, string> = { 1: '#e8c34a', 2: '#c7cbd1', 3: '#cd8a4e' };
 const ACCENT_LINE = 'shadow-[inset_0_-3px_0_var(--color-w2w-red)]';
@@ -498,11 +499,14 @@ export default function RaceResultBody({
   showTiles = true,
   showDriversTable = true,
   story = null,
+  stintReport = null,
 }: {
   result: RaceResult;
   linkDrivers: boolean;
   /** The class position chart data from the live laps of that race; the section is left out without it. */
   story?: RaceStory | null;
+  /** Pace, consistency and fuel per driver and stint from the live laps (members only); left out without it. */
+  stintReport?: StintReport | null;
   showTiles?: boolean;
   /** Turn off to omit the Drivers table (the public page used to show RaceResultCrewTable instead). */
   showDriversTable?: boolean;
@@ -679,6 +683,8 @@ export default function RaceResultBody({
       </div>
 
       {story && <RaceStorySection story={story} driverColors={driverColors} />}
+
+      {stintReport && <StintReportSection report={stintReport} driverColors={driverColors} linkDrivers={linkDrivers} />}
 
       {result.laps.length > 0 && (
         <section aria-labelledby="bp-title" className="cut flex flex-col gap-3 bg-ds-panel px-[22px] py-5">
