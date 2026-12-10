@@ -7,7 +7,10 @@ import Modal from '../../components/Modal';
 import RankedStartTimes from '../../components/RankedStartTimes';
 import ReadinessPanel from '../../components/ReadinessPanel';
 import { isReadinessPhase } from '../../lib/readiness';
+import OwnedContentNotice from '../../components/OwnedContentNotice';
 import SignupForm from '../../components/SignupForm';
+import { ownedContentApi } from '../../lib/api/ownedContent';
+import type { EventOwnership } from '../../types/ownedContent';
 import { useAuth } from '../../context/AuthContext';
 import { useConfirm } from '../../context/ConfirmContext';
 import { ApiError } from '../../lib/api';
@@ -147,6 +150,22 @@ export default function EventDetailPage() {
   }, []);
 
   const userId = user?.id;
+  // iRacing: whether the viewer owns the track and cars (a note on their signup, never a block).
+  const [ownership, setOwnership] = useState<EventOwnership | null>(null);
+  const eventIdForOwnership = event?.sim === 'IRACING' ? event.id : null;
+  useEffect(() => {
+    if (!eventIdForOwnership) return;
+    let cancelled = false;
+    ownedContentApi
+      .forEvent(eventIdForOwnership)
+      .then((loaded) => {
+        if (!cancelled) setOwnership(loaded);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [eventIdForOwnership]);
   // A team lead (non-admin) may edit the availability of signups that sit on a crew they lead.
   // Leads are per event crew, and /auth/me already lists the crews the user leads, so no fetch is needed.
   const isAdmin = user?.role === 'ADMIN';
@@ -530,6 +549,12 @@ export default function EventDetailPage() {
               </h2>
               {showSignupForm && <span className="text-[13px] text-ds-muted">Nothing is saved until you submit</span>}
             </div>
+
+            <OwnedContentNotice
+              ownership={ownership}
+              userId={userId}
+              carId={(showSignupForm ? draft?.carId : mySignup?.carId) || mySignup?.carId || null}
+            />
 
             {mySignup && !editing && (
               <div className="flex flex-col gap-4">

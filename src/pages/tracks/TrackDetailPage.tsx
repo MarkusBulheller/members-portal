@@ -2,7 +2,9 @@ import { Link, useParams } from 'react-router-dom';
 import { useEffect, useState } from 'react';
 import Pagination from '../../components/Pagination';
 import { positionLabel } from '../../components/RaceResultRow';
+import ContentOwnersPanel from '../../components/ContentOwnersPanel';
 import { useAuth } from '../../context/AuthContext';
+import { canSeeOwnedContent } from '../../lib/teamAccess';
 import { resolveAssetUrl } from '../../lib/api';
 import { eventsApi } from '../../lib/api/events';
 import { trackCategoryLabel } from '../../lib/trackCategory';
@@ -325,6 +327,8 @@ export default function TrackDetailPage() {
         )}
       </section>
       </div>
+
+      {canSeeOwnedContent(user) && <ContentOwnersPanel kind="track" id={track.id} />}
     </div>
   );
 }

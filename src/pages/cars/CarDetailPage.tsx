@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import Pagination from '../../components/Pagination';
 import { formatRaceDate, positionLabel } from '../../components/RaceResultRow';
+import ContentOwnersPanel from '../../components/ContentOwnersPanel';
 import { useAuth } from '../../context/AuthContext';
+import { canSeeOwnedContent } from '../../lib/teamAccess';
 import { useConfirm } from '../../context/ConfirmContext';
 import { ApiError, resolveAssetUrl } from '../../lib/api';
 import { carsApi } from '../../lib/api/cars';
@@ -643,6 +645,8 @@ export default function CarDetailPage() {
           </div>
         )}
       </section>
+
+      {canSeeOwnedContent(user) && <ContentOwnersPanel kind="car" id={car.id} />}
 
       {/* Races */}
       <section aria-labelledby="rc-title" className="cut bg-ds-panel pb-1.5 pt-5">

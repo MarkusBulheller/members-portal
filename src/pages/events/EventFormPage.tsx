@@ -12,6 +12,8 @@ import { EVENT_KIND_LABELS, SIM_LABELS, type CreateEventInput, type EventKind, t
 import type { IracingSeriesSeason, IracingSeriesSeasonDetail } from '../../types/iracingSeries';
 import { formatRaceLength, RACE_LENGTH_PRESETS, type RaceLengthMinutes } from '../../types/raceLength';
 import type { Track } from '../../types/track';
+import { ownedContentApi } from '../../lib/api/ownedContent';
+import type { OwnedContentCounts } from '../../types/ownedContent';
 
 const EMPTY: CreateEventInput = {
   title: '',
@@ -52,6 +54,21 @@ export default function EventFormPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tracks, setTracks] = useState<Track[] | null>(null);
+  /** How many members own each track on iRacing (a hint for picking the track, never a rule). */
+  const [ownCounts, setOwnCounts] = useState<OwnedContentCounts | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    ownedContentApi
+      .counts()
+      .then((c) => {
+        if (!cancelled) setOwnCounts(c);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const trackOwn = form.sim === 'IRACING' && form.trackId ? ownCounts?.tracks[form.trackId] : undefined;
   // Slim series list (no schedules) for the dropdown; only fetched for iRacing events. In edit
   // mode we wait for the event itself so an LMU event never triggers the request at all.
   const [seasons, setSeasons] = useState<IracingSeriesSeason[] | null>(null);
@@ -285,6 +302,12 @@ export default function EventFormPage() {
                   value={form.trackId}
                   onChange={(trackId) => setForm({ ...form, trackId })}
                 />
+                {trackOwn && trackOwn.owned + trackOwn.notOwned > 0 && (
+                  <span className="text-xs text-ds-muted">
+                    <span className="num font-bold text-ds-ink">{trackOwn.owned}</span> of {ownCounts?.members} members own it
+                    {trackOwn.unknown > 0 ? ` (${trackOwn.unknown} not known)` : ''}
+                  </span>
+                )}
               </Field>
               <Field label="Status">
                 <select

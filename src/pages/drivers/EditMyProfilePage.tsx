@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import AvatarUpload from '../../components/AvatarUpload';
+import OwnedContentSection from '../../components/OwnedContentSection';
 import PreferredClassChips, { normalizePreferredClasses } from '../../components/PreferredClassChips';
 import { SwitchRow, StintsRow } from '../../components/RacePreferenceFields';
 import TimezoneAutocomplete from '../../components/TimezoneAutocomplete';
@@ -265,6 +266,8 @@ export default function EditMyProfilePage() {
                 onChange={(on) => setProfile({ ...profile, raceSummaryDm: on })}
               />
             </section>
+
+            <OwnedContentSection linked={Boolean(profile.iracingCustomerId)} />
           </div>
 
           <aside className="flex min-w-0 flex-[2_1_300px] flex-col gap-5">

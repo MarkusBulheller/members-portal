@@ -35,3 +35,8 @@ export function isTeamLeadOnly(
 ): boolean {
   return !!user && user.role !== 'ADMIN' && canManageTeam(user, eventTeam);
 }
+
+/** Admins and anyone who leads a crew may see what members own of our iRacing cars and tracks. */
+export function canSeeOwnedContent(user: Pick<User, 'role' | 'leadOfEventTeamIds'> | null | undefined): boolean {
+  return user?.role === 'ADMIN' || (user?.leadOfEventTeamIds?.length ?? 0) > 0;
+}

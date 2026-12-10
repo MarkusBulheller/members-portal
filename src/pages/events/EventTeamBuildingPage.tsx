@@ -10,6 +10,8 @@ import SignupForm from '../../components/SignupForm';
 import { useConfirm } from '../../context/ConfirmContext';
 import { ApiError } from '../../lib/api';
 import { carsApi } from '../../lib/api/cars';
+import { ownedContentApi } from '../../lib/api/ownedContent';
+import type { EventOwnership } from '../../types/ownedContent';
 import { driversApi } from '../../lib/api/drivers';
 import { eventsApi } from '../../lib/api/events';
 import { eventTeamsApi } from '../../lib/api/eventTeams';
@@ -119,6 +121,16 @@ function EventTeamBuilding({ id }: { id: string | undefined }) {
         if (eventSeq.current === seq) setLoadFailed(true);
       });
   }, [id, applyEvent]);
+
+  const [ownership, setOwnership] = useState<EventOwnership | null>(null);
+  const loadOwnership = useCallback(() => {
+    if (!id) return;
+    ownedContentApi
+      .forEvent(id)
+      .then(setOwnership)
+      .catch(() => setOwnership(null));
+  }, [id]);
+  useEffect(() => loadOwnership(), [loadOwnership]);
 
   const loadTeams = useCallback(() => {
     if (!id) return;
@@ -459,9 +471,11 @@ function EventTeamBuilding({ id }: { id: string | undefined }) {
         rosterGuests={rosterGuests}
         focusTeamId={focusTeamId}
         onFocusHandled={() => setFocusTeamId(null)}
+        ownership={ownership}
         onChange={() => {
           load();
           loadTeams();
+          loadOwnership();
         }}
       />
 

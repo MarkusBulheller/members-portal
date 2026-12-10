@@ -13,6 +13,7 @@ import type { Car } from '../types/car';
 import type { EventGuestSignup, EventSignup, EventTimeslot } from '../types/event';
 import type { EventTeam } from '../types/eventTeam';
 import type { IracingTeam } from '../types/iracingTeam';
+import type { EventOwnership } from '../types/ownedContent';
 
 interface Props {
   eventId: string;
@@ -43,6 +44,8 @@ interface Props {
    * header "+ Add team" creates one. Cleared through onFocusHandled once focused. */
   focusTeamId?: string | null;
   onFocusHandled?: () => void;
+  /** iRacing: who owns the event's track and which cars (admins and team leads). Only ever warns. */
+  ownership?: EventOwnership | null;
   onChange: () => void;
 }
 
@@ -107,6 +110,7 @@ export default function EventTeamsPanel({
   rosterGuests = [],
   focusTeamId = null,
   onFocusHandled,
+  ownership = null,
   onChange,
 }: Props) {
   const { user } = useAuth();
@@ -298,6 +302,28 @@ export default function EventTeamsPanel({
     }
   }
 
+  const ownByUser = new Map((ownership?.applies ? ownership.members : []).map((m) => [m.userId, m]));
+  const ownCarIds = new Set((ownership?.applies ? ownership.cars : []).map((c) => c.id));
+
+  /** " (2 of 3 own)" after a car in the team's car list; empty when not known. */
+  function ownCountLabel(carId: string, userIds: string[]): string {
+    if (!ownership?.applies || !ownCarIds.has(carId) || userIds.length === 0) return '';
+    const owned = userIds.filter((u) => ownByUser.get(u)?.cars[carId] === 'OWNED').length;
+    return ` (${owned} of ${userIds.length} own)`;
+  }
+
+  /** What a driver on this team doesn't own: the event's track and/or the team's car. null: nothing known. */
+  function lacksFor(userId: string, carId: string | null): { track: boolean; car: boolean; unknown: boolean } | null {
+    const own = ownership?.applies ? ownByUser.get(userId) : undefined;
+    if (!own) return null;
+    const car = carId ? own.cars[carId] : undefined;
+    return {
+      track: own.track === 'NOT_OWNED',
+      car: car === 'NOT_OWNED',
+      unknown: own.track === 'UNKNOWN' || car === 'UNKNOWN',
+    };
+  }
+
   function rosterStatus(userId: string, iracingTeamId: number): 'on' | 'off' | 'unknown' {
     const custId = driverIracingCustIds[userId];
     if (!custId) return 'unknown';
@@ -469,6 +495,7 @@ export default function EventTeamsPanel({
                         {cars.map((car) => (
                           <option key={car.id} value={car.id}>
                             {car.name}
+                            {ownCountLabel(car.id, members.map((m) => m.userId))}
                           </option>
                         ))}
                       </select>
@@ -538,6 +565,7 @@ export default function EventTeamsPanel({
                               {driverClass && <span className="truncate text-xs text-ds-muted">{driverClass}</span>}
                             </span>
                             <span className="chip chip-sm">Signed up</span>
+                            <OwnChip lacks={lacksFor(signup.userId, team.carId)} />
                             {isAdmin && status && (
                               <span
                                 className={`chip chip-sm ${
@@ -735,6 +763,27 @@ export default function EventTeamsPanel({
       </div>
     </div>
   );
+}
+
+/** "No track / car" on a driver who doesn't own it. A warning only: they can still buy it. */
+function OwnChip({ lacks }: { lacks: { track: boolean; car: boolean; unknown: boolean } | null }) {
+  if (!lacks) return null;
+  if (lacks.track || lacks.car) {
+    const what = lacks.track && lacks.car ? 'track or the car' : lacks.track ? 'track' : 'car';
+    return (
+      <span className="chip chip-sm chip-warn" title={`Doesn't own the ${what} on iRacing. A warning only.`}>
+        {lacks.track && lacks.car ? 'No track, no car' : `No ${what}`}
+      </span>
+    );
+  }
+  if (lacks.unknown) {
+    return (
+      <span className="chip chip-sm chip-muted" title="Not known: iRacing not linked and nothing ticked on their profile.">
+        Owns ?
+      </span>
+    );
+  }
+  return null;
 }
 
 function RemoveButton({ label, disabled, onClick }: { label: string; disabled: boolean; onClick: () => void }) {
