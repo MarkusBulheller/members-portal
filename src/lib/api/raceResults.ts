@@ -1,5 +1,5 @@
 import { api } from '../api';
-import type { RaceResult, RaceResultSummary } from '../../types/raceResult';
+import type { RaceResult, RaceResultSummary, RaceStory } from '../../types/raceResult';
 
 export const raceResultsApi = {
   /** Summary rows (no driverStints / laps). */
@@ -10,6 +10,9 @@ export const raceResultsApi = {
   listByTrack: (trackId: string) => api.get<RaceResultSummary[]>(`/race-results/by-track/${trackId}`),
   getById: (id: string) => api.get<RaceResult>(`/race-results/${id}`),
   getShared: (token: string) => api.get<RaceResult>(`/race-results/shared/${token}`),
+  /** The class position chart data, from the live laps of that race; `story` is null when no app was sending. */
+  story: (id: string) => api.get<{ story: RaceStory | null }>(`/race-results/${id}/story`),
+  sharedStory: (token: string) => api.get<{ story: RaceStory | null }>(`/race-results/shared/${token}/story`),
   import: (subsessionId: number, teamId: number) =>
     api.post<RaceResult>('/race-results', { subsessionId, teamId }),
   remove: (id: string) => api.delete<void>(`/race-results/${id}`),

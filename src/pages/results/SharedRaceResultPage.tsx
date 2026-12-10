@@ -10,6 +10,7 @@ import RaceResultShareCard from '../../components/RaceResultShareCard';
 import ThemeToggle from '../../components/ThemeToggle';
 import { ApiError } from '../../lib/api';
 import { raceResultsApi } from '../../lib/api/raceResults';
+import { useRaceStory } from '../../lib/useRaceStory';
 import { publicSiteContactUrl, publicSiteHost, publicSiteUrl } from '../../lib/publicSite';
 import type { RaceResult } from '../../types/raceResult';
 
@@ -38,6 +39,7 @@ export default function SharedRaceResultPage() {
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const shareCardRef = useRef<HTMLDivElement>(null);
+  const story = useRaceStory(token, raceResultsApi.sharedStory);
 
   useEffect(() => {
     // Ignore a slow response for a token we've since navigated away from (or an unmounted page).
@@ -140,7 +142,7 @@ export default function SharedRaceResultPage() {
                 plot, lap scatter and the stint timeline/list. The hero already has the stat tiles
                 and the crew table above is this page's drivers table, so both are switched off;
                 driver names stay plain text (profiles aren't reachable without logging in). */}
-            <RaceResultBody result={result} linkDrivers={false} showTiles={false} showDriversTable={false} />
+            <RaceResultBody result={result} linkDrivers={false} showTiles={false} showDriversTable={false} story={story} />
 
             {contactUrl && (
               <section

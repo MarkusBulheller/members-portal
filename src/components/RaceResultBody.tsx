@@ -2,6 +2,7 @@ import { memo, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import LapScatterChart from './LapScatterChart';
 import LapTimeBoxPlot from './LapTimeBoxPlot';
+import RaceStoryChart, { RaceStoryStopKey } from './RaceStoryChart';
 import { formatRaceDate, positionLabel } from './RaceResultRow';
 import { formatShortDate } from '../lib/formatShortDate';
 import { buildLapScatter, formatLapSeconds, ordinal } from '../lib/lapScatter';
@@ -14,7 +15,7 @@ import {
   stintDurationMs,
   type Stint,
 } from '../lib/stints';
-import type { RaceResult, RaceResultLap } from '../types/raceResult';
+import type { RaceResult, RaceResultLap, RaceStory } from '../types/raceResult';
 
 const PODIUM_BG: Record<number, string> = { 1: '#e8c34a', 2: '#c7cbd1', 3: '#cd8a4e' };
 const ACCENT_LINE = 'shadow-[inset_0_-3px_0_var(--color-w2w-red)]';
@@ -326,6 +327,83 @@ const ShareBar = memo(function ShareBar({
 });
 
 const FALLBACK_DRIVER_COLOR = '#7a8b99';
+
+/** Race story: the class position chart with its legend, and the same story as a table for screen readers and
+ * anyone who prefers numbers. Only for races where our overlay app sent live laps. */
+const RaceStorySection = memo(function RaceStorySection({
+  story,
+  driverColors,
+}: {
+  story: RaceStory;
+  driverColors: Map<number, string>;
+}) {
+  const drivers = Array.from(new Map(story.stints.map((s) => [s.driverCustId ?? s.driverName, s])).values());
+  const colorOf = (custId: number | null) => (custId !== null ? driverColors.get(custId) : undefined) ?? FALLBACK_DRIVER_COLOR;
+  const placeAt = (lap: number, direction: 1 | -1) => {
+    const ordered = direction === 1 ? story.positions : [...story.positions].reverse();
+    return ordered.find((p) => (direction === 1 ? p.lap >= lap : p.lap <= lap))?.classPosition ?? null;
+  };
+  return (
+    <section aria-labelledby="story-title" className="cut flex flex-col gap-3 bg-ds-panel px-[22px] py-5">
+      <div className="flex flex-wrap items-start justify-between gap-2.5">
+        <div className="flex flex-col gap-1">
+          <h2 id="story-title" className="h2">Race story</h2>
+          <span className="text-[13px] text-ds-muted">
+            Place in class lap by lap, coloured by driver, from the car’s live data. Stops are marked above the chart.
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-x-3.5 gap-y-1 pt-1 text-xs text-ds-ink-soft">
+          {drivers.map((stint) => (
+            <span key={stint.driverCustId ?? stint.driverName} className="flex items-center gap-1.5">
+              <span className="size-2.5 flex-none" style={{ background: colorOf(stint.driverCustId) }} />
+              {stint.driverName}
+            </span>
+          ))}
+          <RaceStoryStopKey story={story} />
+        </div>
+      </div>
+      <RaceStoryChart story={story} driverColors={driverColors} />
+      <details className="text-sm">
+        <summary className="cursor-pointer text-[13px] font-semibold text-ds-muted hover:text-ds-ink">Show as table</summary>
+        <div className="overflow-x-auto">
+          <table className="mt-2 w-full border-collapse text-left">
+            <thead>
+              <tr className="text-[11px] font-bold uppercase text-ds-dim">
+                <th className="py-1.5 pr-3 font-bold">Stint</th>
+                <th className="py-1.5 pr-3 font-bold">Driver</th>
+                <th className="py-1.5 pr-3 text-right font-bold">Laps</th>
+                <th className="py-1.5 text-right font-bold">Place in class</th>
+              </tr>
+            </thead>
+            <tbody>
+              {story.stints.map((stint, i) => {
+                const from = placeAt(stint.fromLap, 1);
+                const to = placeAt(stint.toLap, -1);
+                return (
+                  <tr key={stint.fromLap} className="border-t border-ds-line">
+                    <td className="py-1.5 pr-3 tabular-nums">{i + 1}</td>
+                    <td className="py-1.5 pr-3">
+                      <span className="flex items-center gap-2">
+                        <span className="size-2.5 flex-none" style={{ background: colorOf(stint.driverCustId) }} />
+                        {stint.driverName}
+                      </span>
+                    </td>
+                    <td className="py-1.5 pr-3 text-right tabular-nums">
+                      {stint.fromLap}–{stint.toLap}
+                    </td>
+                    <td className="py-1.5 text-right tabular-nums">
+                      {from !== null && to !== null ? `P${from} → P${to}` : '—'}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+  );
+});
 // Module-level so ShareBar's props stay referentially stable across renders.
 const formatLaps = (v: number) => `${v} lap${v === 1 ? '' : 's'}`;
 const formatIncidents = (v: number) => `${v} incident${v === 1 ? '' : 's'}`;
@@ -419,9 +497,12 @@ export default function RaceResultBody({
   linkDrivers,
   showTiles = true,
   showDriversTable = true,
+  story = null,
 }: {
   result: RaceResult;
   linkDrivers: boolean;
+  /** The class position chart data from the live laps of that race; the section is left out without it. */
+  story?: RaceStory | null;
   showTiles?: boolean;
   /** Turn off to omit the Drivers table (the public page used to show RaceResultCrewTable instead). */
   showDriversTable?: boolean;
@@ -596,6 +677,8 @@ export default function RaceResultBody({
           </section>
         )}
       </div>
+
+      {story && <RaceStorySection story={story} driverColors={driverColors} />}
 
       {result.laps.length > 0 && (
         <section aria-labelledby="bp-title" className="cut flex flex-col gap-3 bg-ds-panel px-[22px] py-5">

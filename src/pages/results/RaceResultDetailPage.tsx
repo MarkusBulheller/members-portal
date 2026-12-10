@@ -9,6 +9,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useConfirm } from '../../context/ConfirmContext';
 import { ApiError } from '../../lib/api';
 import { raceResultsApi } from '../../lib/api/raceResults';
+import { useRaceStory } from '../../lib/useRaceStory';
 import type { RaceResult } from '../../types/raceResult';
 
 function shareUrl(token: string): string {
@@ -30,6 +31,7 @@ export default function RaceResultDetailPage() {
   const [linkCopied, setLinkCopied] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const shareCardRef = useRef<HTMLDivElement>(null);
+  const story = useRaceStory(id, raceResultsApi.story);
   const [reportOpen, setReportOpen] = useState(false);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -216,7 +218,7 @@ export default function RaceResultDetailPage() {
         </p>
       )}
 
-      <RaceResultBody result={result} linkDrivers />
+      <RaceResultBody result={result} linkDrivers story={story} />
 
       {/* Off-screen (not display:none — html-to-image needs it actually laid out) render target
           for the "Export" button. aria-hidden since a screen reader walking the DOM linearly

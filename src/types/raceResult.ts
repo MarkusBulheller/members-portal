@@ -64,3 +64,16 @@ export interface RaceResult {
  * result's own columns only — no driverStints and no laps. `by-driver` still returns full
  * RaceResult rows (the driver page reads the stints). */
 export type RaceResultSummary = Omit<RaceResult, 'driverStints' | 'laps'>;
+
+/** GET /race-results/:id/story and /race-results/shared/:token/story: the class position of the team car on
+ * every lap, its stints and its stops, from the laps the W2W Overlays app sent live. No lap times or fuel. */
+export type RaceStoryStopKind = 'driver-change' | 'refuel' | 'pit';
+
+export interface RaceStory {
+  positions: { lap: number; classPosition: number }[];
+  stints: { driverCustId: number | null; driverName: string; fromLap: number; toLap: number }[];
+  /** `lap` is the first lap after the stop. */
+  stops: { lap: number; kind: RaceStoryStopKind }[];
+  firstLap: number;
+  lastLap: number;
+}
