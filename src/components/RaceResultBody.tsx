@@ -1,5 +1,5 @@
-import { memo, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { memo, useMemo, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import LapScatterChart from './LapScatterChart';
 import LapTimeBoxPlot from './LapTimeBoxPlot';
 import RaceStoryChart, { RaceStoryStopKey } from './RaceStoryChart';
@@ -828,14 +828,54 @@ export default function RaceResultBody({
   );
 }
 
-type TabKey = 'overview' | 'stints' | 'laps' | 'report';
-const TAB_LABELS: Record<TabKey, string> = { overview: 'Overview', stints: 'Stints', laps: 'Laps', report: 'Report' };
+/** "Race report" as a collapsed card: it's a draft for posting, not part of reading the race. The report is only
+ * loaded once opened and stays mounted after, so edits survive closing it. */
+function ReportDisclosure({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const [opened, setOpened] = useState(false);
+  return (
+    <div className="flex flex-col gap-5">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls="rr-report"
+        onClick={() => {
+          setOpen(!open);
+          setOpened(true);
+        }}
+        className="cut flex w-full cursor-pointer items-center justify-between gap-3 border-0 bg-ds-panel px-[22px] py-4 text-left text-ds-ink"
+      >
+        <span className="flex flex-col gap-0.5">
+          <span className="h2">Race report</span>
+          <span className="text-[13px] text-ds-muted">A draft to copy or post, for Discord and short posts.</span>
+        </span>
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          strokeLinecap="square"
+          aria-hidden="true"
+          className={`flex-none transition-transform ${open ? 'rotate-90' : ''}`}
+        >
+          <path d="M9 6l6 6-6 6" />
+        </svg>
+      </button>
+      {opened && (
+        <div id="rr-report" hidden={!open}>
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
 
-/** The member result page's body in tabs: Overview (tiles, race story, the merged drivers table), Stints (the stint
- * bar and list, from the live data when there is any), Laps (box plot and lap scatter) and Report (the race report
- * draft). The open tab lives in the URL (?tab=stints) so a link or the back button lands on it. Tabs without data
- * are left out. The report stays mounted once opened, so its edits survive switching tabs. */
-export function RaceResultTabs({
+/** The member result page's body, all on one page, top to bottom: tiles, race story, the merged drivers table
+ * (iRacing result plus the live data's pace and fuel), the stints (from the live data when there is any), the
+ * lap-time box plot and lap scatter, and the race report folded away at the end. */
+export function RaceResultSections({
   result,
   linkDrivers,
   story = null,
@@ -847,129 +887,56 @@ export function RaceResultTabs({
   story?: RaceStory | null;
   /** Pace, consistency and fuel per driver and stint from the live laps (members only). */
   stintReport?: StintReport | null;
-  /** The Report tab's content; the tab is left out without it. */
+  /** The race report's content; the section is left out without it. */
   report?: ReactNode;
 }) {
   const analytics = useRaceAnalytics(result, stintReport);
   const { driverColors, rows } = analytics;
-  const [params, setParams] = useSearchParams();
-
-  const tabs: TabKey[] = ['overview'];
-  if (rows.length > 0) tabs.push('stints');
-  if (result.laps.length > 0) tabs.push('laps');
-  if (report) tabs.push('report');
-  const requested = params.get('tab') as TabKey | null;
-  const active: TabKey = requested && tabs.includes(requested) ? requested : 'overview';
-
-  const [reportOpened, setReportOpened] = useState(active === 'report');
-  if (active === 'report' && !reportOpened) setReportOpened(true);
-
-  function select(tab: TabKey) {
-    setParams(
-      (current) => {
-        const next = new URLSearchParams(current);
-        if (tab === 'overview') next.delete('tab');
-        else next.set('tab', tab);
-        return next;
-      },
-      { replace: true },
-    );
-  }
-
-  function onTabKeyDown(e: KeyboardEvent<HTMLButtonElement>) {
-    const index = tabs.indexOf(active);
-    let next = -1;
-    if (e.key === 'ArrowRight') next = (index + 1) % tabs.length;
-    else if (e.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
-    else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = tabs.length - 1;
-    if (next < 0) return;
-    e.preventDefault();
-    select(tabs[next]);
-    document.getElementById(`rr-tab-${tabs[next]}`)?.focus();
-  }
-
-  const panel = (tab: TabKey) => ({
-    role: 'tabpanel',
-    id: `rr-panel-${tab}`,
-    'aria-labelledby': `rr-tab-${tab}`,
-    className: 'flex flex-col gap-5',
-  });
+  const liveStints = stintReport !== null && stintReport.stints.length > 0;
 
   return (
     <div className="flex flex-col gap-5">
-      <div role="tablist" aria-label="Result sections" className="flex gap-0.5 overflow-x-auto border-b border-ds-line sm:gap-1">
-        {tabs.map((tab) => (
-          <button
-            key={tab}
-            id={`rr-tab-${tab}`}
-            type="button"
-            role="tab"
-            aria-selected={active === tab}
-            aria-controls={`rr-panel-${tab}`}
-            tabIndex={active === tab ? 0 : -1}
-            onClick={() => select(tab)}
-            onKeyDown={onTabKeyDown}
-            className={`flex min-h-[46px] flex-none cursor-pointer items-center border-0 bg-transparent px-2.5 sm:px-3.5 text-sm font-extrabold uppercase transition-colors ${
-              active === tab ? 'text-ds-ink shadow-[inset_0_-3px_0_var(--color-w2w-red)]' : 'text-ds-muted hover:text-ds-ink'
-            }`}
-          >
-            {TAB_LABELS[tab]}
-          </button>
-        ))}
-      </div>
+      <RaceResultStatTiles result={result} variant="panel" />
+      {story && <RaceStorySection story={story} driverColors={driverColors} />}
+      <DriversTable result={result} report={stintReport} driverColors={driverColors} linkDrivers={linkDrivers} />
 
-      {active === 'overview' && (
-        <div {...panel('overview')}>
-          <RaceResultStatTiles result={result} variant="panel" />
-          {story && <RaceStorySection story={story} driverColors={driverColors} />}
-          <DriversTable result={result} report={stintReport} driverColors={driverColors} linkDrivers={linkDrivers} />
-        </div>
-      )}
-
-      {active === 'stints' && (
-        <div {...panel('stints')}>
-          <section aria-labelledby="st-title" className="cut flex flex-col gap-4 bg-ds-panel px-[22px] py-5">
-            <div className="flex flex-wrap items-start justify-between gap-2.5">
-              <div className="flex flex-col gap-1">
-                <h2 id="st-title" className="h2">
-                  Stints
-                </h2>
-                <span className="text-[13px] text-ds-muted">
-                  {stintReport && stintReport.stints.length > 0
-                    ? 'From the live data of W2W Overlays: split at every driver change and refuel. Open a stint for its laps.'
-                    : 'From the iRacing result: split at every driver change. Open a stint for its laps.'}
-                </span>
-              </div>
-              <DriverKey result={result} driverColors={driverColors} />
+      {rows.length > 0 && (
+        <section aria-labelledby="st-title" className="cut flex flex-col gap-4 bg-ds-panel px-[22px] py-5">
+          <div className="flex flex-wrap items-start justify-between gap-2.5">
+            <div className="flex flex-col gap-1">
+              <h2 id="st-title" className="h2">
+                Stints
+              </h2>
+              <span className="text-[13px] text-ds-muted">
+                {liveStints
+                  ? 'From the live data of W2W Overlays: split at every driver change and refuel. Open a stint for its laps.'
+                  : 'From the iRacing result: split at every driver change. Open a stint for its laps.'}
+              </span>
             </div>
-            <StintTimeline rows={rows} driverColors={driverColors} />
-            <StintList rows={rows} driverColors={driverColors} linkDrivers={linkDrivers} />
-            {stintReport && stintReport.stints.length > 0 && (
-              <p className="m-0 text-xs text-ds-dim">
-                Average and spread count clean laps only.
-                {stintReport.stints.some((s) => s.fuelPerLapSource === 'estimated')
-                  ? ' Fuel marked ~ comes from estimated readings.'
-                  : ''}{' '}
-                Conditions can differ between stints (wet, night, traffic), so compare drivers with care.
-              </p>
-            )}
-          </section>
-        </div>
+            <DriverKey result={result} driverColors={driverColors} />
+          </div>
+          <StintTimeline rows={rows} driverColors={driverColors} />
+          <StintList rows={rows} driverColors={driverColors} linkDrivers={linkDrivers} />
+          {liveStints && (
+            <p className="m-0 text-xs text-ds-dim">
+              Average and spread count clean laps only.
+              {stintReport.stints.some((s) => s.fuelPerLapSource === 'estimated')
+                ? ' Fuel marked ~ comes from estimated readings.'
+                : ''}{' '}
+              Conditions can differ between stints (wet, night, traffic), so compare drivers with care.
+            </p>
+          )}
+        </section>
       )}
 
-      {active === 'laps' && (
-        <div {...panel('laps')}>
+      {result.laps.length > 0 && (
+        <>
           <BoxPlotSection result={result} driverColors={driverColors} />
           <LapsByLapSection result={result} analytics={analytics} linkDrivers={linkDrivers} withStints={false} />
-        </div>
+        </>
       )}
 
-      {report && reportOpened && (
-        <div {...panel('report')} hidden={active !== 'report'} className={active === 'report' ? 'flex flex-col gap-5' : undefined}>
-          {report}
-        </div>
-      )}
+      {report && <ReportDisclosure>{report}</ReportDisclosure>}
     </div>
   );
 }

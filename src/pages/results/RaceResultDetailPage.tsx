@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { RaceResultHero, RaceResultTabs } from '../../components/RaceResultBody';
+import { RaceResultHero, RaceResultSections } from '../../components/RaceResultBody';
 import { formatRaceDate } from '../../components/RaceResultRow';
 import PersonalRaceSummary from '../../components/PersonalRaceSummary';
 import RaceReportPanel from '../../components/RaceReportPanel';
@@ -215,7 +215,7 @@ export default function RaceResultDetailPage() {
         </p>
       )}
 
-      <RaceResultTabs
+      <RaceResultSections
         result={result}
         linkDrivers
         story={story}
