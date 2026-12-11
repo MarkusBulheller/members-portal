@@ -1,9 +1,8 @@
-import { memo, useMemo, useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { memo, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import LapScatterChart from './LapScatterChart';
 import LapTimeBoxPlot from './LapTimeBoxPlot';
 import RaceStoryChart, { RaceStoryStopKey } from './RaceStoryChart';
-import StintReportSection from './StintReportSection';
 import { formatRaceDate, positionLabel } from './RaceResultRow';
 import { formatShortDate } from '../lib/formatShortDate';
 import { buildLapScatter, formatLapSeconds, ordinal } from '../lib/lapScatter';
@@ -16,7 +15,7 @@ import {
   stintDurationMs,
   type Stint,
 } from '../lib/stints';
-import type { RaceResult, RaceResultLap, RaceStory, StintReport } from '../types/raceResult';
+import type { RaceResult, RaceResultLap, RaceStory, StintEnd, StintReport, TelemetryFuelSource } from '../types/raceResult';
 
 const PODIUM_BG: Record<number, string> = { 1: '#e8c34a', 2: '#c7cbd1', 3: '#cd8a4e' };
 const ACCENT_LINE = 'shadow-[inset_0_-3px_0_var(--color-w2w-red)]';
@@ -285,50 +284,6 @@ export function RaceResultCrewTable({ result }: { result: RaceResult }) {
   );
 }
 
-const ShareBar = memo(function ShareBar({
-  title,
-  data,
-  emptyMessage,
-  formatValue,
-}: {
-  title: string;
-  data: { name: string; value: number; color: string }[];
-  emptyMessage: string;
-  formatValue: (value: number) => string;
-}) {
-  const total = data.reduce((sum, d) => sum + d.value, 0);
-  return (
-    <div className="flex flex-col gap-2">
-      <span className="text-[13px] font-semibold text-ds-muted">{title}</span>
-      {total === 0 ? (
-        <p className="m-0 text-sm text-ds-muted">{emptyMessage}</p>
-      ) : (
-        <>
-          <div role="img" aria-label={`${title} by driver`} className="flex h-4 gap-[3px] px-1">
-            {data.map((d) => (
-              <span
-                key={d.name}
-                title={`${d.name}: ${formatValue(d.value)}`}
-                style={{ flex: `${d.value} 1 0`, background: d.color }}
-              />
-            ))}
-          </div>
-          <div className="flex flex-wrap gap-x-3.5 gap-y-1 text-xs text-ds-ink-soft">
-            {data.map((d) => (
-              <span key={d.name} className="flex items-center gap-1.5">
-                <span className="size-2.5 flex-none" style={{ background: d.color }} />
-                {d.name} {Math.round((d.value / total) * 100)}%
-              </span>
-            ))}
-          </div>
-        </>
-      )}
-    </div>
-  );
-});
-
-const FALLBACK_DRIVER_COLOR = '#7a8b99';
-
 /** Race story: the class position chart with its legend, and the same story as a table for screen readers and
  * anyone who prefers numbers. Only for races where our overlay app sent live laps. */
 const RaceStorySection = memo(function RaceStorySection({
@@ -405,69 +360,356 @@ const RaceStorySection = memo(function RaceStorySection({
     </section>
   );
 });
-// Module-level so ShareBar's props stay referentially stable across renders.
-const formatLaps = (v: number) => `${v} lap${v === 1 ? '' : 's'}`;
-const formatIncidents = (v: number) => `${v} incident${v === 1 ? '' : 's'}`;
 
-/** The stint-by-stint list. Owns the expand/collapse state so toggling a stint re-renders only
- * this list, never the charts above it. */
-const StintList = memo(function StintList({
-  stints,
-  durations,
+const FALLBACK_DRIVER_COLOR = '#7a8b99';
+
+const secToMs = (seconds: number | null) => (seconds === null ? null : seconds * 1000);
+/** "3.21 L", with "~" when it comes from estimated readings. */
+const fuelText = (liters: number | null, source: TelemetryFuelSource | null) =>
+  liters === null ? '—' : `${source === 'estimated' ? '~' : ''}${liters.toFixed(2)} L`;
+const signed = (value: number, text: string) => `${value > 0 ? '+' : value < 0 ? '−' : '±'}${text}`;
+const lapDeltaText = (seconds: number) => signed(seconds, `${Math.abs(seconds).toFixed(2)}s`);
+const fuelDeltaText = (fraction: number) => signed(fraction, `${Math.abs(fraction * 100).toFixed(1)}%`);
+const ENDED: Record<StintEnd, string> = { 'driver-change': 'Driver swap', refuel: 'Refuel', finish: 'Finish' };
+
+/** One stint row on the Stints tab and in the public page's stint list: from the live data's stint report when
+ * there is one (split at refuels too, with fuel and how it ended), otherwise from iRacing's laps. */
+interface StintRow {
+  key: string;
+  number: number;
+  custId: number | null;
+  name: string;
+  profileId: string | null;
+  fromLap: number | null;
+  toLap: number | null;
+  lapCount: number;
+  durationMs: number | null;
+  avgMs: number | null;
+  spreadMs: number | null;
+  fuel: string | null;
+  ended: string | null;
+  extraPitTrips: number;
+  laps: RaceResultLap[];
+}
+
+function stintRows(result: RaceResult, stints: Stint[], report: StintReport | null): StintRow[] {
+  if (report && report.stints.length > 0) {
+    const profileByCust = new Map(result.driverStints.map((s) => [s.iracingCustId, s.driverProfileId]));
+    return report.stints.map((s) => ({
+      key: `live-${s.fromLap}`,
+      number: s.number,
+      custId: s.driverCustId,
+      name: s.driverName,
+      profileId: s.driverCustId !== null ? (profileByCust.get(s.driverCustId) ?? null) : null,
+      fromLap: s.fromLap,
+      toLap: s.toLap,
+      lapCount: s.laps,
+      durationMs: secToMs(s.durationSeconds),
+      avgMs: secToMs(s.avgLapTime),
+      spreadMs: secToMs(s.spread),
+      fuel: s.fuelPerLap !== null ? `${fuelText(s.fuelPerLap, s.fuelPerLapSource)} per lap` : null,
+      ended: ENDED[s.endedWith],
+      extraPitTrips: s.extraPitTrips,
+      laps: result.laps.filter((lap) => lap.lapNumber >= s.fromLap && lap.lapNumber <= s.toLap),
+    }));
+  }
+  return stints.map((s) => ({
+    key: `stint-${s.stintNumber}`,
+    number: s.stintNumber,
+    custId: s.iracingCustId,
+    name: s.displayName,
+    profileId: s.driverProfileId,
+    fromLap: s.laps[0]?.lapNumber ?? null,
+    toLap: s.laps[s.laps.length - 1]?.lapNumber ?? null,
+    lapCount: s.laps.length,
+    durationMs: stintDurationMs(s),
+    avgMs: averageLapMs(s.laps),
+    spreadMs: lapTimeSpreadMs(s.laps),
+    fuel: null,
+    ended: null,
+    extraPitTrips: 0,
+    laps: s.laps,
+  }));
+}
+
+/** Everything the sections below share, worked out once per result: one colour per driver (so every chart
+ * agrees), the stints and the lap scatter. Memoised on the result's arrays so a parent re-render with the same
+ * data (copied-link flag, exporting flag) doesn't recompute or re-render the charts. */
+function useRaceAnalytics(result: RaceResult, stintReport: StintReport | null) {
+  const { driverStints, laps } = result;
+  const driverColors = useMemo(() => buildDriverColorMap(driverStints.map((s) => s.iracingCustId)), [driverStints]);
+  const stints = useMemo(() => computeStints(laps), [laps]);
+  const scatter = useMemo(() => buildLapScatter(laps, stints), [laps, stints]);
+  const rows = useMemo(() => stintRows(result, stints, stintReport), [result, stints, stintReport]);
+  return { driverColors, scatter, rows };
+}
+
+const TH = 'py-1.5 pr-3 text-right font-bold whitespace-nowrap';
+const TD = 'py-2.5 pr-3 text-right tabular-nums whitespace-nowrap';
+
+/** One table per driver, merging the iRacing result (laps, best lap, incidents) with the live data's stint report
+ * (clean-lap average and consistency, fuel, each against the team) when the overlay sent laps for this race. */
+const DriversTable = memo(function DriversTable({
+  result,
+  report,
   driverColors,
   linkDrivers,
 }: {
-  stints: Stint[];
-  durations: number[];
+  result: RaceResult;
+  report: StintReport | null;
   driverColors: Map<number, string>;
   linkDrivers: boolean;
 }) {
-  const [expandedStint, setExpandedStint] = useState<string | null>(null);
+  const { driverStints, laps } = result;
+  const live = useMemo(() => {
+    const map = new Map<number, StintReport['drivers'][number]>();
+    for (const d of report?.drivers ?? []) if (d.driverCustId !== null) map.set(d.driverCustId, d);
+    return map;
+  }, [report]);
+  // iRacing's own spread per driver, for drivers the live data doesn't cover.
+  const spreadByCust = useMemo(() => {
+    const byDriver = new Map<number, RaceResultLap[]>();
+    for (const lap of laps) {
+      const list = byDriver.get(lap.iracingCustId);
+      if (list) list.push(lap);
+      else byDriver.set(lap.iracingCustId, [lap]);
+    }
+    return new Map(driverStints.map((s) => [s.iracingCustId, lapTimeSpreadMs(byDriver.get(s.iracingCustId) ?? [])]));
+  }, [laps, driverStints]);
+
+  const totalLaps = driverStints.reduce((sum, s) => sum + (s.lapsComplete ?? 0), 0);
+  // iRacing's best lap, or the live data's when iRacing sent no laps.
+  const bestLapOf = (s: RaceResult['driverStints'][number]) =>
+    s.bestLapTimeMs ?? secToMs(live.get(s.iracingCustId)?.bestLapTime ?? null);
+  const bestLapOverall = driverStints.reduce<number | null>((best, s) => {
+    const ms = bestLapOf(s);
+    return ms !== null && (best === null || ms < best) ? ms : best;
+  }, null);
+  const liveDrivers = [...live.values()];
+  const several = liveDrivers.length > 1;
+  const paced = liveDrivers.filter((d) => d.avgLapTime !== null);
+  const fuelled = liveDrivers.filter((d) => d.fuelPerLap !== null && d.fuelDelta !== null);
+  const bestPace = several && paced.length > 1 ? paced.reduce((a, b) => ((b.avgLapTime as number) < (a.avgLapTime as number) ? b : a)) : null;
+  const leastFuel =
+    several && fuelled.length > 1 ? fuelled.reduce((a, b) => ((b.fuelPerLap as number) < (a.fuelPerLap as number) ? b : a)) : null;
+  const showFuel = liveDrivers.some((d) => d.fuelPerLap !== null);
+  const estimated = liveDrivers.some((d) => d.fuelPerLapSource === 'estimated');
 
   return (
-    <div className="mt-4 flex flex-col gap-2">
-      {stints.map((stint, i) => {
-        const key = `stint-${stint.stintNumber}`;
-        const isExpanded = expandedStint === key;
-        const first = stint.laps[0];
-        const last = stint.laps[stint.laps.length - 1];
+    <section aria-labelledby="dr-title" className="cut flex flex-col gap-3 bg-ds-panel px-[22px] py-5">
+      <div className="flex flex-col gap-1">
+        <h2 id="dr-title" className="h2">
+          Drivers
+        </h2>
+        {report && (
+          <span className="text-[13px] text-ds-muted">
+            Average and consistency count clean laps from the live data: no pit laps, not the first lap, nothing slower
+            than 107% of the stint's median.
+            {report.team.avgLapTime !== null && (
+              <>
+                {' '}
+                Team average <span className="num text-ds-ink">{formatLapTime(secToMs(report.team.avgLapTime))}</span>
+                {report.team.fuelPerLap !== null && (
+                  <>
+                    {' '}
+                    and <span className="num text-ds-ink">{fuelText(report.team.fuelPerLap, report.team.fuelPerLapSource)}</span>{' '}
+                    per lap
+                  </>
+                )}
+                .
+              </>
+            )}
+            {estimated ? ' Fuel marked ~ comes from estimated readings.' : ''}
+          </span>
+        )}
+      </div>
+
+      {driverStints.length === 0 ? (
+        <p className="m-0 text-sm text-ds-muted">No per-driver data for this result.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className={`w-full border-collapse text-sm ${showFuel ? 'min-w-[660px]' : 'min-w-[580px]'}`}>
+            <caption className="sr-only">Drivers</caption>
+            <thead>
+              <tr className="text-left text-[11px] uppercase text-ds-dim">
+                <th className="py-1.5 pr-3 font-bold">Driver</th>
+                <th className={TH}>Laps</th>
+                <th className={TH}>Avg lap</th>
+                <th className={TH}>Best lap</th>
+                <th className={TH} title="How evenly paced the driver's laps were (lower spread is steadier)">
+                  Consistency
+                </th>
+                {showFuel && <th className={TH}>Fuel / lap</th>}
+                <th className="py-1.5 text-right font-bold">Inc</th>
+              </tr>
+            </thead>
+            <tbody>
+              {driverStints.map((stint) => {
+                const d = live.get(stint.iracingCustId) ?? null;
+                const color = driverColors.get(stint.iracingCustId) ?? FALLBACK_DRIVER_COLOR;
+                const pct = totalLaps > 0 ? Math.round(((stint.lapsComplete ?? 0) / totalLaps) * 100) : 0;
+                const avgMs = d?.avgLapTime != null ? secToMs(d.avgLapTime) : stint.averageLapTimeMs;
+                const spreadMs = d?.spread != null ? secToMs(d.spread) : (spreadByCust.get(stint.iracingCustId) ?? null);
+                const bestMs = bestLapOf(stint);
+                const isFastestLap = bestLapOverall !== null && bestMs === bestLapOverall;
+                return (
+                  <tr key={stint.id} className="row-hover border-t border-ds-line text-ds-ink-soft">
+                    <td className="py-2.5 pr-3">
+                      <span className="flex min-w-0 items-center gap-2.5 font-bold text-ds-ink">
+                        <span aria-hidden="true" className="size-2.5 flex-none" style={{ background: color }} />
+                        <span className="min-w-0 truncate">
+                          <DriverName name={stint.displayName} driverProfileId={stint.driverProfileId} linkDrivers={linkDrivers} />
+                        </span>
+                      </span>
+                      {d && (bestPace === d || leastFuel === d) && (
+                        <span className="mt-1 flex gap-1.5 pl-5">
+                          {bestPace === d && <span className="chip chip-sm chip-accent">Best pace</span>}
+                          {leastFuel === d && <span className="chip chip-sm chip-accent">Least fuel</span>}
+                        </span>
+                      )}
+                    </td>
+                    <td className={TD}>
+                      <span className="flex items-center justify-end gap-2">
+                        <span className="num text-base text-ds-ink">{stint.lapsComplete ?? '—'}</span>
+                        <span aria-hidden="true" className="hidden h-1.5 w-12 flex-none sm:inline-block overflow-hidden bg-ds-control">
+                          <span className="block h-full" style={{ width: `${pct}%`, background: color }} />
+                        </span>
+                        <span className="hidden w-9 text-xs text-ds-muted sm:inline">{pct}%</span>
+                      </span>
+                    </td>
+                    <td className={TD}>
+                      <span className="num block text-base text-ds-ink">{formatLapTime(avgMs)}</span>
+                      {several && d?.lapDelta != null && (
+                        <span className="block text-xs text-ds-muted">{lapDeltaText(d.lapDelta)} vs team</span>
+                      )}
+                    </td>
+                    <td className={`${TD} num text-base`} style={isFastestLap ? { color: '#c084fc' } : undefined}>
+                      {formatLapTime(bestMs)}
+                    </td>
+                    <td className={`${TD} text-ds-muted`}>{formatLapSpread(spreadMs)}</td>
+                    {showFuel && (
+                      <td className={TD}>
+                        <span className="block text-ds-ink">{fuelText(d?.fuelPerLap ?? null, d?.fuelPerLapSource ?? null)}</span>
+                        {several && d?.fuelDelta != null && (
+                          <span className="block text-xs text-ds-muted">{fuelDeltaText(d.fuelDelta)} vs team</span>
+                        )}
+                      </td>
+                    )}
+                    <td className="py-2.5 text-right tabular-nums text-ds-muted">
+                      {stint.incidents !== null ? `${stint.incidents}x` : '—'}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+});
+
+/** The stints as one coloured bar, each part as long as the stint took. */
+function StintTimeline({ rows, driverColors }: { rows: StintRow[]; driverColors: Map<number, string> }) {
+  const total = rows.reduce((sum, r) => sum + (r.durationMs ?? 0), 0) || 1;
+  return (
+    <div className="cut-xs flex h-10 w-full overflow-hidden">
+      {rows.map((row) => {
+        const share = ((row.durationMs ?? 0) / total) * 100;
         return (
           <div
-            key={key}
-            className="cut-sm bg-ds-field py-3 pl-[18px] pr-3.5"
-            style={{ boxShadow: `inset 4px 0 0 ${driverColors.get(stint.iracingCustId) ?? FALLBACK_DRIVER_COLOR}` }}
+            key={row.key}
+            style={{
+              width: `${share}%`,
+              backgroundColor: (row.custId !== null ? driverColors.get(row.custId) : undefined) ?? FALLBACK_DRIVER_COLOR,
+            }}
+            title={`Stint ${row.number} — ${row.name} — ${row.lapCount} laps, ${formatDuration(row.durationMs)}`}
+            className="flex items-center justify-center truncate border-r-2 border-ds-panel text-[10px] font-bold text-on-accent last:border-r-0"
           >
-            <div className="flex w-full items-center justify-between gap-3">
+            {share > 5 ? `S${row.number}` : ''}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The stint-by-stint list. Owns the expand/collapse state so toggling a stint re-renders only this list, never
+ * the charts around it. */
+const StintList = memo(function StintList({
+  rows,
+  driverColors,
+  linkDrivers,
+}: {
+  rows: StintRow[];
+  driverColors: Map<number, string>;
+  linkDrivers: boolean;
+}) {
+  const [expanded, setExpanded] = useState<string | null>(null);
+
+  return (
+    <div className="flex flex-col gap-2">
+      {rows.map((row) => {
+        const isExpanded = expanded === row.key;
+        const summary = [
+          row.fromLap !== null && row.toLap !== null ? `L${row.fromLap}–${row.toLap}` : null,
+          `${row.lapCount} lap${row.lapCount === 1 ? '' : 's'}`,
+          formatDuration(row.durationMs),
+          `avg ${formatLapTime(row.avgMs)}`,
+          row.spreadMs !== null ? `spread ${formatLapSpread(row.spreadMs)}` : null,
+          row.fuel,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        return (
+          <div
+            key={row.key}
+            className="cut-sm bg-ds-field py-3 pl-[18px] pr-3.5"
+            style={{
+              boxShadow: `inset 4px 0 0 ${(row.custId !== null ? driverColors.get(row.custId) : undefined) ?? FALLBACK_DRIVER_COLOR}`,
+            }}
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
               <span className="min-w-0 truncate text-sm font-bold text-ds-ink">
-                Stint {stint.stintNumber} —{' '}
-                <DriverName
-                  name={stint.displayName}
-                  driverProfileId={stint.driverProfileId}
-                  linkDrivers={linkDrivers}
-                />
+                Stint {row.number} — <DriverName name={row.name} driverProfileId={row.profileId} linkDrivers={linkDrivers} />
               </span>
-              {/* A real <a> (from DriverName) can't sit inside this toggle button — nesting
-                  interactive elements is invalid HTML and breaks keyboard/screen-reader focus
-                  order — so the name lives in its own span above and this button only covers
-                  the stint's non-link summary text. */}
+              {row.ended && (
+                <span className="text-xs text-ds-muted">
+                  Ended: {row.ended}
+                  {row.extraPitTrips > 0 && ` · +${row.extraPitTrips} pit ${row.extraPitTrips === 1 ? 'trip' : 'trips'}`}
+                </span>
+              )}
+            </div>
+            {/* A real <a> (from DriverName) can't sit inside this toggle button — nesting interactive elements is
+                invalid HTML — so the name lives above and this button only covers the stint's summary text. */}
+            {row.laps.length > 0 ? (
               <button
                 type="button"
-                onClick={() => setExpandedStint(isExpanded ? null : key)}
+                onClick={() => setExpanded(isExpanded ? null : row.key)}
                 aria-expanded={isExpanded}
-                className="flex shrink-0 cursor-pointer items-center gap-3 border-0 bg-transparent p-0 text-left text-ds-muted transition-colors hover:text-w2w-red-ink"
+                className="mt-1 flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left text-xs text-ds-muted transition-colors hover:text-w2w-red-ink"
               >
-                <span className="text-xs">
-                  (L{first.lapNumber}–{last.lapNumber})
-                </span>
-                <span className="text-xs">
-                  {stint.laps.length} lap{stint.laps.length === 1 ? '' : 's'} ·{' '}
-                  {formatDuration(durations[i])} · avg {formatLapTime(averageLapMs(stint.laps))}
-                </span>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="square"
+                  aria-hidden="true"
+                  className={`flex-none transition-transform ${isExpanded ? 'rotate-90' : ''}`}
+                >
+                  <path d="M9 6l6 6-6 6" />
+                </svg>
+                <span className="tabular-nums">{summary}</span>
               </button>
-            </div>
+            ) : (
+              <span className="mt-1 block text-xs tabular-nums text-ds-muted">{summary}</span>
+            )}
             {isExpanded && (
               <div className="mt-2 flex max-h-48 flex-col gap-0.5 overflow-y-auto">
-                {stint.laps.map((lap) => (
+                {row.laps.map((lap) => (
                   <div key={lap.id} className="flex items-center justify-between px-1 py-0.5 text-xs text-ds-muted">
                     <span>Lap {lap.lapNumber}</span>
                     <span className="num flex items-center gap-1.5 text-ds-ink-soft">
@@ -485,272 +727,249 @@ const StintList = memo(function StintList({
   );
 });
 
-/** The full read-only body of a race result — stats grid, per-driver table, lap/incident share
- * charts, and the stint-by-stint timeline. Used by RaceResultDetailPage (logged-in, driver names
- * link to their profile) and by the public SharedRaceResultPage (plain-text names, tiles and
- * drivers table switched off because the share hero and RaceResultCrewTable already cover them).
- * Page-level chrome (header, Export/Remove/Share buttons, the off-screen PNG-export card) stays
- * with each page. The lap analytics are memoised on result.laps / result.driverStints, so a parent
- * re-render with the same data (copied-link flag, exporting flag) doesn't recompute or re-render
- * the charts. */
+function DriverKey({ result, driverColors }: { result: RaceResult; driverColors: Map<number, string> }) {
+  if (result.driverStints.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-x-3.5 gap-y-1 pt-1 text-xs text-ds-ink-soft">
+      {result.driverStints.map((stint) => (
+        <span key={stint.id} className="flex items-center gap-1.5">
+          <span className="size-2.5 flex-none" style={{ background: driverColors.get(stint.iracingCustId) ?? FALLBACK_DRIVER_COLOR }} />
+          {stint.displayName}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function BoxPlotSection({ result, driverColors }: { result: RaceResult; driverColors: Map<number, string> }) {
+  return (
+    <section aria-labelledby="bp-title" className="cut flex flex-col gap-3 bg-ds-panel px-[22px] py-5">
+      <div className="flex flex-col gap-1">
+        <h2 id="bp-title" className="h2">
+          Lap times
+        </h2>
+        <span className="text-[13px] text-ds-muted">
+          Box is the middle half of each driver’s laps, the white line is the median, whiskers reach the furthest normal
+          lap. Pit and incident laps are counted on the right. Fastest median first.
+        </span>
+      </div>
+      <LapTimeBoxPlot laps={result.laps} driverColors={driverColors} />
+    </section>
+  );
+}
+
+/** The lap scatter; on the public page (stacked) it also carries the stint bar and list below the chart. */
+function LapsByLapSection({
+  result,
+  analytics,
+  linkDrivers,
+  withStints,
+}: {
+  result: RaceResult;
+  analytics: ReturnType<typeof useRaceAnalytics>;
+  linkDrivers: boolean;
+  withStints: boolean;
+}) {
+  const { scatter, driverColors, rows } = analytics;
+  return (
+    <section aria-labelledby="lt-title" className="cut flex flex-col gap-3 bg-ds-panel px-[22px] py-5">
+      <div className="flex flex-wrap items-start justify-between gap-2.5">
+        <div className="flex flex-col gap-1">
+          <h2 id="lt-title" className="h2">
+            {withStints ? 'Stints, lap by lap' : 'Lap by lap'}
+          </h2>
+          {scatter && (
+            <span className="text-[13px] text-ds-muted">
+              {scatter.step === 1 ? 'Every lap shown' : `Every ${ordinal(scatter.step)} lap shown`} · pit laps and laps over{' '}
+              {formatLapSeconds(scatter.thresholdMs)} hidden
+            </span>
+          )}
+        </div>
+        <DriverKey result={result} driverColors={driverColors} />
+      </div>
+
+      {result.laps.length === 0 ? (
+        <p className="m-0 text-sm text-ds-muted">No lap-by-lap data for this result.</p>
+      ) : (
+        <div className="flex flex-col gap-4">
+          {scatter && <LapScatterChart model={scatter} driverColors={driverColors} />}
+          {withStints && (
+            <>
+              <StintTimeline rows={rows} driverColors={driverColors} />
+              <StintList rows={rows} driverColors={driverColors} linkDrivers={linkDrivers} />
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** The public share page's body, one section under the other: race story, lap-time box plot, and the lap scatter
+ * with the stint bar and list. The share hero and RaceResultCrewTable cover the tiles and the drivers; names are
+ * plain text there (profiles aren't reachable without logging in). */
 export default function RaceResultBody({
   result,
   linkDrivers,
-  showTiles = true,
-  showDriversTable = true,
   story = null,
-  stintReport = null,
 }: {
   result: RaceResult;
   linkDrivers: boolean;
   /** The class position chart data from the live laps of that race; the section is left out without it. */
   story?: RaceStory | null;
-  /** Pace, consistency and fuel per driver and stint from the live laps (members only); left out without it. */
-  stintReport?: StintReport | null;
-  showTiles?: boolean;
-  /** Turn off to omit the Drivers table (the public page used to show RaceResultCrewTable instead). */
-  showDriversTable?: boolean;
 }) {
-  const { driverStints, laps } = result;
-
-  // Built once from the full driver list so every chart below (share charts, timeline, box
-  // plot) agrees on one color per driver — see buildDriverColorMap(). Memoised so the Map keeps
-  // its identity and the memoised charts don't re-render.
-  const driverColors = useMemo(
-    () => buildDriverColorMap(driverStints.map((s) => s.iracingCustId)),
-    [driverStints],
+  const analytics = useRaceAnalytics(result, null);
+  return (
+    <div className="flex flex-col gap-5">
+      {story && <RaceStorySection story={story} driverColors={analytics.driverColors} />}
+      {result.laps.length > 0 && <BoxPlotSection result={result} driverColors={analytics.driverColors} />}
+      <LapsByLapSection result={result} analytics={analytics} linkDrivers={linkDrivers} withStints />
+    </div>
   );
-  const colorForDriver = (custId: number) => driverColors.get(custId) ?? FALLBACK_DRIVER_COLOR;
+}
 
-  const bestLapOverall = useMemo(
-    () =>
-      driverStints.reduce<number | null>(
-        (best, s) => (s.bestLapTimeMs !== null && (best === null || s.bestLapTimeMs < best) ? s.bestLapTimeMs : best),
-        null,
-      ),
-    [driverStints],
-  );
+type TabKey = 'overview' | 'stints' | 'laps' | 'report';
+const TAB_LABELS: Record<TabKey, string> = { overview: 'Overview', stints: 'Stints', laps: 'Laps', report: 'Report' };
 
-  // Stints are computed once and shared by the scatter, the timeline bar and the stint list.
-  const stints = useMemo(() => computeStints(laps), [laps]);
-  const scatter = useMemo(() => buildLapScatter(laps, stints), [laps, stints]);
-  const durations = useMemo(() => stints.map((stint) => stintDurationMs(stint) ?? 0), [stints]);
-  const totalDuration = useMemo(() => durations.reduce((sum, d) => sum + d, 0) || 1, [durations]);
+/** The member result page's body in tabs: Overview (tiles, race story, the merged drivers table), Stints (the stint
+ * bar and list, from the live data when there is any), Laps (box plot and lap scatter) and Report (the race report
+ * draft). The open tab lives in the URL (?tab=stints) so a link or the back button lands on it. Tabs without data
+ * are left out. The report stays mounted once opened, so its edits survive switching tabs. */
+export function RaceResultTabs({
+  result,
+  linkDrivers,
+  story = null,
+  stintReport = null,
+  report,
+}: {
+  result: RaceResult;
+  linkDrivers: boolean;
+  story?: RaceStory | null;
+  /** Pace, consistency and fuel per driver and stint from the live laps (members only). */
+  stintReport?: StintReport | null;
+  /** The Report tab's content; the tab is left out without it. */
+  report?: ReactNode;
+}) {
+  const analytics = useRaceAnalytics(result, stintReport);
+  const { driverColors, rows } = analytics;
+  const [params, setParams] = useSearchParams();
 
-  // Laps grouped per driver once, for the Consistency column (only needed with the drivers table).
-  const spreadByCust = useMemo(() => {
-    const map = new Map<number, number | null>();
-    if (!showDriversTable) return map;
-    const byDriver = new Map<number, RaceResultLap[]>();
-    for (const lap of laps) {
-      const list = byDriver.get(lap.iracingCustId);
-      if (list) list.push(lap);
-      else byDriver.set(lap.iracingCustId, [lap]);
-    }
-    for (const stint of driverStints) {
-      map.set(stint.iracingCustId, lapTimeSpreadMs(byDriver.get(stint.iracingCustId) ?? []));
-    }
-    return map;
-  }, [laps, driverStints, showDriversTable]);
+  const tabs: TabKey[] = ['overview'];
+  if (rows.length > 0) tabs.push('stints');
+  if (result.laps.length > 0) tabs.push('laps');
+  if (report) tabs.push('report');
+  const requested = params.get('tab') as TabKey | null;
+  const active: TabKey = requested && tabs.includes(requested) ? requested : 'overview';
 
-  const lapShareData = useMemo(
-    () =>
-      driverStints
-        .filter((stint) => (stint.lapsComplete ?? 0) > 0)
-        .map((stint) => ({
-          name: stint.displayName,
-          value: stint.lapsComplete ?? 0,
-          color: driverColors.get(stint.iracingCustId) ?? FALLBACK_DRIVER_COLOR,
-        })),
-    [driverStints, driverColors],
-  );
-  const incidentShareData = useMemo(
-    () =>
-      driverStints
-        .filter((stint) => (stint.incidents ?? 0) > 0)
-        .map((stint) => ({
-          name: stint.displayName,
-          value: stint.incidents ?? 0,
-          color: driverColors.get(stint.iracingCustId) ?? FALLBACK_DRIVER_COLOR,
-        })),
-    [driverStints, driverColors],
-  );
+  const [reportOpened, setReportOpened] = useState(active === 'report');
+  if (active === 'report' && !reportOpened) setReportOpened(true);
 
-  const GRID =
-    'grid grid-cols-[minmax(150px,1.6fr)_64px_96px_104px_110px_56px] items-center gap-x-3 px-5';
+  function select(tab: TabKey) {
+    setParams(
+      (current) => {
+        const next = new URLSearchParams(current);
+        if (tab === 'overview') next.delete('tab');
+        else next.set('tab', tab);
+        return next;
+      },
+      { replace: true },
+    );
+  }
+
+  function onTabKeyDown(e: KeyboardEvent<HTMLButtonElement>) {
+    const index = tabs.indexOf(active);
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (index + 1) % tabs.length;
+    else if (e.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = tabs.length - 1;
+    if (next < 0) return;
+    e.preventDefault();
+    select(tabs[next]);
+    document.getElementById(`rr-tab-${tabs[next]}`)?.focus();
+  }
+
+  const panel = (tab: TabKey) => ({
+    role: 'tabpanel',
+    id: `rr-panel-${tab}`,
+    'aria-labelledby': `rr-tab-${tab}`,
+    className: 'flex flex-col gap-5',
+  });
 
   return (
     <div className="flex flex-col gap-5">
-      {showTiles && <RaceResultStatTiles result={result} variant="panel" />}
-
-      <div className="flex flex-wrap items-start gap-5">
-        {showDriversTable && (
-        <section
-          aria-labelledby="dr-title"
-          className="cut min-w-0 flex-[3_1_560px] bg-ds-panel pb-1.5 pt-5"
-        >
-          <h2 id="dr-title" className="h2 px-5 pb-2.5">Drivers</h2>
-
-          {result.driverStints.length === 0 ? (
-            <p className="m-0 px-5 pb-3 text-sm text-ds-muted">No per-driver data for this result.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <div role="table" aria-labelledby="dr-title" className="min-w-[600px] text-sm">
-                <div role="rowgroup">
-                  <div role="row" className={`${GRID} min-h-[38px] text-[11px] font-bold uppercase text-ds-dim`}>
-                    <span role="columnheader">Driver</span>
-                    <span role="columnheader" className="text-right">Laps</span>
-                    <span role="columnheader" className="text-right">Avg lap</span>
-                    <span role="columnheader" className="text-right">Best lap</span>
-                    <span
-                      role="columnheader"
-                      className="text-right"
-                      title="How evenly paced the driver's laps were (lower spread is better)"
-                    >
-                      Consistency
-                    </span>
-                    <span role="columnheader" className="text-right">Inc</span>
-                  </div>
-                </div>
-                <div role="rowgroup">
-                  {result.driverStints.map((stint) => {
-                    const spreadMs = spreadByCust.get(stint.iracingCustId) ?? null;
-                    const isFastest = bestLapOverall !== null && stint.bestLapTimeMs === bestLapOverall;
-                    return (
-                      <div
-                        key={stint.id}
-                        role="row"
-                        className={`${GRID} row-hover min-h-[54px] border-t border-ds-line`}
-                      >
-                        <span role="cell" className="flex min-w-0 items-center gap-2.5 font-bold">
-                          <span
-                            className="size-2.5 flex-none"
-                            style={{ background: colorForDriver(stint.iracingCustId) }}
-                          />
-                          <span className="min-w-0 truncate">
-                            <DriverName
-                              name={stint.displayName}
-                              driverProfileId={stint.driverProfileId}
-                              linkDrivers={linkDrivers}
-                            />
-                          </span>
-                        </span>
-                        <span role="cell" className="num text-right text-base">{stint.lapsComplete ?? '—'}</span>
-                        <span role="cell" className="num text-right text-base">
-                          {formatLapTime(stint.averageLapTimeMs)}
-                        </span>
-                        <span
-                          role="cell"
-                          className="num text-right text-base"
-                          style={isFastest ? { color: '#c084fc' } : undefined}
-                        >
-                          {formatLapTime(stint.bestLapTimeMs)}
-                        </span>
-                        <span role="cell" className="num text-right text-base text-ds-muted">{formatLapSpread(spreadMs)}</span>
-                        <span role="cell" className="text-right tabular-nums text-ds-muted">
-                          {stint.incidents !== null ? `${stint.incidents}x` : '—'}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          )}
-        </section>
-        )}
-
-        {result.driverStints.length > 0 && (
-          <section
-            aria-labelledby="share-title"
-            className="cut flex min-w-0 flex-[2_1_300px] flex-col gap-[18px] bg-ds-panel px-[22px] pb-[22px] pt-5"
+      <div role="tablist" aria-label="Result sections" className="flex gap-0.5 overflow-x-auto border-b border-ds-line sm:gap-1">
+        {tabs.map((tab) => (
+          <button
+            key={tab}
+            id={`rr-tab-${tab}`}
+            type="button"
+            role="tab"
+            aria-selected={active === tab}
+            aria-controls={`rr-panel-${tab}`}
+            tabIndex={active === tab ? 0 : -1}
+            onClick={() => select(tab)}
+            onKeyDown={onTabKeyDown}
+            className={`flex min-h-[46px] flex-none cursor-pointer items-center border-0 bg-transparent px-2.5 sm:px-3.5 text-sm font-extrabold uppercase transition-colors ${
+              active === tab ? 'text-ds-ink shadow-[inset_0_-3px_0_var(--color-w2w-red)]' : 'text-ds-muted hover:text-ds-ink'
+            }`}
           >
-            <h2 id="share-title" className="h2">Share of the race</h2>
-            <ShareBar
-              title="Lap share"
-              data={lapShareData}
-              emptyMessage="No lap data available."
-              formatValue={formatLaps}
-            />
-            <ShareBar
-              title="Incident share"
-              data={incidentShareData}
-              emptyMessage="No incidents this race."
-              formatValue={formatIncidents}
-            />
-          </section>
-        )}
+            {TAB_LABELS[tab]}
+          </button>
+        ))}
       </div>
 
-      {story && <RaceStorySection story={story} driverColors={driverColors} />}
-
-      {stintReport && <StintReportSection report={stintReport} driverColors={driverColors} linkDrivers={linkDrivers} />}
-
-      {result.laps.length > 0 && (
-        <section aria-labelledby="bp-title" className="cut flex flex-col gap-3 bg-ds-panel px-[22px] py-5">
-          <div className="flex flex-col gap-1">
-            <h2 id="bp-title" className="h2">Lap times</h2>
-            <span className="text-[13px] text-ds-muted">
-              Box is the middle half of each driver’s laps, the white line is the median, whiskers reach the
-              furthest normal lap. Pit and incident laps are counted on the right. Fastest median first.
-            </span>
-          </div>
-          <LapTimeBoxPlot laps={result.laps} driverColors={driverColors} />
-        </section>
+      {active === 'overview' && (
+        <div {...panel('overview')}>
+          <RaceResultStatTiles result={result} variant="panel" />
+          {story && <RaceStorySection story={story} driverColors={driverColors} />}
+          <DriversTable result={result} report={stintReport} driverColors={driverColors} linkDrivers={linkDrivers} />
+        </div>
       )}
 
-      <section aria-labelledby="lt-title" className="cut flex flex-col gap-3 bg-ds-panel px-[22px] py-5">
-        <div className="flex flex-wrap items-start justify-between gap-2.5">
-          <div className="flex flex-col gap-1">
-            <h2 id="lt-title" className="h2">Stints, lap by lap</h2>
-            {scatter && (
-              <span className="text-[13px] text-ds-muted">
-                {scatter.step === 1 ? 'Every lap shown' : `Every ${ordinal(scatter.step)} lap shown`} · pit laps and
-                laps over {formatLapSeconds(scatter.thresholdMs)} hidden
-              </span>
-            )}
-          </div>
-          {result.driverStints.length > 0 && (
-            <div className="flex flex-wrap gap-x-3.5 gap-y-1 pt-1 text-xs text-ds-ink-soft">
-              {result.driverStints.map((stint) => (
-                <span key={stint.id} className="flex items-center gap-1.5">
-                  <span className="size-2.5 flex-none" style={{ background: colorForDriver(stint.iracingCustId) }} />
-                  {stint.displayName}
+      {active === 'stints' && (
+        <div {...panel('stints')}>
+          <section aria-labelledby="st-title" className="cut flex flex-col gap-4 bg-ds-panel px-[22px] py-5">
+            <div className="flex flex-wrap items-start justify-between gap-2.5">
+              <div className="flex flex-col gap-1">
+                <h2 id="st-title" className="h2">
+                  Stints
+                </h2>
+                <span className="text-[13px] text-ds-muted">
+                  {stintReport && stintReport.stints.length > 0
+                    ? 'From the live data of W2W Overlays: split at every driver change and refuel. Open a stint for its laps.'
+                    : 'From the iRacing result: split at every driver change. Open a stint for its laps.'}
                 </span>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {result.laps.length === 0 ? (
-          <p className="m-0 text-sm text-ds-muted">No lap-by-lap data for this result.</p>
-        ) : (
-          <div>
-            {scatter && (
-              <div className="mb-4">
-                <LapScatterChart model={scatter} driverColors={driverColors} />
               </div>
-            )}
-            <div className="cut-xs flex h-10 w-full overflow-hidden">
-              {stints.map((stint, i) => (
-                <div
-                  key={stint.stintNumber}
-                  style={{
-                    width: `${(durations[i] / totalDuration) * 100}%`,
-                    backgroundColor: colorForDriver(stint.iracingCustId),
-                  }}
-                  title={`Stint ${stint.stintNumber} — ${stint.displayName} — ${stint.laps.length} laps, ${formatDuration(durations[i])}`}
-                  className="flex items-center justify-center truncate border-r-2 border-ds-panel text-[10px] font-bold text-on-accent last:border-r-0"
-                >
-                  {(durations[i] / totalDuration) * 100 > 5 ? `S${stint.stintNumber}` : ''}
-                </div>
-              ))}
+              <DriverKey result={result} driverColors={driverColors} />
             </div>
+            <StintTimeline rows={rows} driverColors={driverColors} />
+            <StintList rows={rows} driverColors={driverColors} linkDrivers={linkDrivers} />
+            {stintReport && stintReport.stints.length > 0 && (
+              <p className="m-0 text-xs text-ds-dim">
+                Average and spread count clean laps only.
+                {stintReport.stints.some((s) => s.fuelPerLapSource === 'estimated')
+                  ? ' Fuel marked ~ comes from estimated readings.'
+                  : ''}{' '}
+                Conditions can differ between stints (wet, night, traffic), so compare drivers with care.
+              </p>
+            )}
+          </section>
+        </div>
+      )}
 
-            <StintList stints={stints} durations={durations} driverColors={driverColors} linkDrivers={linkDrivers} />
-          </div>
-        )}
-      </section>
+      {active === 'laps' && (
+        <div {...panel('laps')}>
+          <BoxPlotSection result={result} driverColors={driverColors} />
+          <LapsByLapSection result={result} analytics={analytics} linkDrivers={linkDrivers} withStints={false} />
+        </div>
+      )}
+
+      {report && reportOpened && (
+        <div {...panel('report')} hidden={active !== 'report'} className={active === 'report' ? 'flex flex-col gap-5' : undefined}>
+          {report}
+        </div>
+      )}
     </div>
   );
 }

@@ -138,11 +138,10 @@ export default function SharedRaceResultPage() {
 
             <RaceResultCrewTable result={result} />
 
-            {/* Everything else the logged-in result page shows: share-of-race bars, lap-time box
-                plot, lap scatter and the stint timeline/list. The hero already has the stat tiles
-                and the crew table above is this page's drivers table, so both are switched off;
-                driver names stay plain text (profiles aren't reachable without logging in). */}
-            <RaceResultBody result={result} linkDrivers={false} showTiles={false} showDriversTable={false} story={story} />
+            {/* Race story, lap-time box plot, lap scatter and the stint bar and list, one under the
+                other. The hero has the stat tiles and the crew table above is this page's drivers
+                table; driver names stay plain text (profiles aren't reachable without logging in). */}
+            <RaceResultBody result={result} linkDrivers={false} story={story} />
 
             {contactUrl && (
               <section

@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import Modal from './Modal';
 import { useConfirm } from '../context/ConfirmContext';
 import { ApiError } from '../lib/api';
 import { raceResultsApi } from '../lib/api/raceResults';
@@ -11,8 +10,9 @@ const TAB_LABELS: Record<Tab, string> = { discord: 'Discord', short: 'Short post
 
 /** A ready-to-edit race report for a result: a Discord version and a short one for social posts.
  * The text is built on the server from the result; it can be edited here, copied, and (admins) posted
- * to the Discord results channel. Nothing is posted without pressing "Post to Discord". */
-export default function RaceReportModal({ resultId, isAdmin, onClose }: { resultId: string; isAdmin: boolean; onClose: () => void }) {
+ * to the Discord results channel. Nothing is posted without pressing "Post to Discord". Shown in the
+ * Report tab of the result page, which keeps it mounted so edits survive switching tabs. */
+export default function RaceReportPanel({ resultId, isAdmin }: { resultId: string; isAdmin: boolean }) {
   const confirm = useConfirm();
   const [drafts, setDrafts] = useState<Record<Tab, string> | null>(null);
   const [texts, setTexts] = useState<Record<Tab, string>>({ discord: '', short: '' });
@@ -21,8 +21,6 @@ export default function RaceReportModal({ resultId, isAdmin, onClose }: { result
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
-  // The confirm dialog stacks on top of this one; Escape in it must not also close this dialog.
-  const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -62,9 +60,7 @@ export default function RaceReportModal({ resultId, isAdmin, onClose }: { result
   }
 
   async function post() {
-    setConfirming(true);
     const ok = await confirm('Post this text to the Discord results channel?', { title: 'Post race report', confirmLabel: 'Post to Discord' });
-    setTimeout(() => setConfirming(false), 0);
     if (!ok) return;
     setBusy(true);
     setMessage(null);
@@ -79,7 +75,10 @@ export default function RaceReportModal({ resultId, isAdmin, onClose }: { result
   }
 
   return (
-    <Modal title="Race report" wide onClose={() => !confirming && onClose()}>
+    <section aria-labelledby="report-title" className="cut flex flex-col gap-4 bg-ds-panel px-[22px] py-5">
+      <h2 id="report-title" className="h2">
+        Race report
+      </h2>
       {loadError ? (
         <p role="alert" className="m-0 text-sm text-ds-danger">
           {loadError}
@@ -119,7 +118,7 @@ export default function RaceReportModal({ resultId, isAdmin, onClose }: { result
 
           {tab === 'discord' && !/https?:\/\//.test(texts.discord) && (
             <p className="m-0 text-xs text-ds-muted">
-              No link in the text: the result has no public share link yet (create one with Share on the result page).
+              No link in the text: the result has no public share link yet (create one with Share at the top of this page).
             </p>
           )}
 
@@ -152,6 +151,6 @@ export default function RaceReportModal({ resultId, isAdmin, onClose }: { result
           </div>
         </div>
       )}
-    </Modal>
+    </section>
   );
 }
