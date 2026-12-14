@@ -1,4 +1,4 @@
-/** "Re-plan from actuals": the pace and fuel figures measured in the stints actually driven (live telemetry).
+/** "Use live figures" and the live view: the pace and fuel figures measured in the stints actually driven (live telemetry).
  * The planner sizes every stint that hasn't finished as a full tank at its driver's pace, so new figures are
  * all a re-plan needs; the plan page runs its normal plan calculation with them for the preview. Pure, so it
  * can be tested on its own. */

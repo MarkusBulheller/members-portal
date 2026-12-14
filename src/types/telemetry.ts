@@ -93,6 +93,8 @@ export interface TeamTelemetry {
   session: { subSessionId: number; sessionNum: number } | null;
   laps: TelemetryLap[];
   stints: ActualStint[];
+  /** The last driver change or refuelling stop, until someone says it was no new stint. */
+  stintChange: { at: string; reason: 'driver-change' | 'refuel'; driverName: string | null; driverUserId: string | null } | null;
 }
 
 export interface TelemetryLink {

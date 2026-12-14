@@ -68,6 +68,8 @@ import type { PlanBaseline } from '../../types/follow';
 import type { WeatherForecastPoint } from '../../types/iracingWeatherForecast';
 import type { TeamTelemetry } from '../../types/telemetry';
 import LiveTelemetryPanel from '../../components/LiveTelemetryPanel';
+import LiveViewSection, { type LiveViewRow, type PlanCover } from '../../components/LiveViewSection';
+import StintChangePrompt from '../../components/StintChangePrompt';
 import TelemetryLinkModal from '../../components/TelemetryLinkModal';
 import { telemetryApi } from '../../lib/api/telemetry';
 import type { PlannedStintSummary } from '../../lib/telemetryView';
@@ -2270,46 +2272,6 @@ export default function EventTeamPlanPage() {
   const targetEndMs = raceStartMs !== null ? raceStartMs + raceLengthMinutes * 60_000 : null;
   const raceLiveNow = raceStartMs !== null && targetEndMs !== null && nowMs >= raceStartMs && nowMs < targetEndMs;
 
-  // The pace and fuel measured in the stints driven so far (live telemetry).
-  const replanPace = useMemo(
-    () =>
-      telemetry
-        ? actualPace(
-            telemetry.stints.map((st) => ({
-              driverUserId: st.driverUserId,
-              avgLapTime: st.avgLapTime,
-              cleanLaps: st.cleanLaps,
-              fuelPerLap: st.fuelPerLap,
-              fuelPerLapSource: st.fuelPerLapSource,
-              laps: st.laps,
-            })),
-          )
-        : null,
-    [telemetry],
-  );
-
-  // Live numbers: while a race session is being sent, the stints still to come are calculated with the lap
-  // time and fuel use measured so far (the same figures "Re-plan from actuals" would save). Nothing is saved
-  // by this; a switch (remembered per team in this browser) turns it off.
-  const [liveNumbersOn, setLiveNumbersOn] = useState(() => {
-    try {
-      return !teamId || localStorage.getItem(`w2w.plan.live-numbers.${teamId}`) !== 'off';
-    } catch {
-      return true;
-    }
-  });
-  const toggleLiveNumbers = useCallback(
-    (on: boolean) => {
-      setLiveNumbersOn(on);
-      try {
-        if (teamId) localStorage.setItem(`w2w.plan.live-numbers.${teamId}`, on ? 'on' : 'off');
-      } catch {
-        // storage unavailable: the switch still works for this visit
-      }
-    },
-    [teamId],
-  );
-
   // The schedule cascade — memoised on its real inputs only. The clock (nowMs) is deliberately not
   // one of them: it never changes a row, only which rows count as active/locked.
   const planInputs = useMemo<PlanInputs>(
@@ -2362,6 +2324,27 @@ export default function EventTeamPlanPage() {
   // The plan from the saved figures only.
   const savedPlan = useMemo(() => computePlan(planInputs), [planInputs]);
 
+  // The pace and fuel measured in the dry stints driven so far (live telemetry): what "Use live figures" saves
+  // as the dry figures. Wet laps must not end up in them.
+  const replanPace = useMemo(
+    () =>
+      telemetry
+        ? actualPace(
+            telemetry.stints
+              .filter((_, i) => !savedPlan.rows[i]?.isWetStint)
+              .map((st) => ({
+                driverUserId: st.driverUserId,
+                avgLapTime: st.avgLapTime,
+                cleanLaps: st.cleanLaps,
+                fuelPerLap: st.fuelPerLap,
+                fuelPerLapSource: st.fuelPerLapSource,
+                laps: st.laps,
+              })),
+          )
+        : null,
+    [telemetry, savedPlan],
+  );
+
   // Each driver's own pace measured so far, separately for dry and wet stints: a stint driven counts as wet when
   // the plan has it wet (forecast or the stint's own wet/dry switch). The stints are matched in order, like the
   // live panel's comparison.
@@ -2385,7 +2368,7 @@ export default function EventTeamPlanPage() {
   // A race session whose data arrived in the last ten minutes.
   const liveRaceActive = Boolean(telemetry?.state?.snapshot.session.isRace && nowMs - Date.parse(telemetry.state.receivedAt) < 10 * 60_000);
   const liveNumbers = useMemo(() => {
-    if (!liveNumbersOn || !liveRaceActive || livePaces.length === 0) return null;
+    if (!liveRaceActive || livePaces.length === 0) return null;
     const map = new Map<string, { lapTime: number; fuelUsagePerLap: number | null }>();
     for (const pace of livePaces) {
       const ownSave = parseDecimal(driverSettingsByUserId[pace.userId]?.fuelSavePercent ?? null);
@@ -2395,11 +2378,11 @@ export default function EventTeamPlanPage() {
       });
     }
     return map;
-  }, [liveNumbersOn, liveRaceActive, livePaces, driverSettingsByUserId, fuelSavePercent]);
+  }, [liveRaceActive, livePaces, driverSettingsByUserId, fuelSavePercent]);
 
-  const plan = useMemo(() => (liveNumbers ? computePlan({ ...planInputs, livePace: liveNumbers }) : savedPlan), [planInputs, liveNumbers, savedPlan]);
-  // The saved plan, without the live numbers: what the live panel and the re-plan preview compare against.
-  const basePlan = liveNumbers ? savedPlan : null;
+  // The plan stays as it is; the live numbers only make a second calculation of the same stints to compare with.
+  const livePlan = useMemo(() => (liveNumbers ? computePlan({ ...planInputs, livePace: liveNumbers }) : null), [planInputs, liveNumbers]);
+  const plan = savedPlan;
   const {
     rows,
     displayRows,
@@ -2441,11 +2424,12 @@ export default function EventTeamPlanPage() {
   // live, so the overlay shows what the planner shows only if the planner tells it. Debounced; only
   // someone who can edit the plan publishes; nothing is sent while the plan is unchanged.
   const publishedPlanKeyRef = useRef('');
+  const publishedRows = livePlan?.rows ?? rows;
   useEffect(() => {
-    if (!id || !teamId || !canManage || !inputsLoaded || rows.length === 0) return;
-    if (rows.some((row) => row.startMs === null)) return;
+    if (!id || !teamId || !canManage || !inputsLoaded || publishedRows.length === 0) return;
+    if (publishedRows.some((row) => row.startMs === null)) return;
     const payload = {
-      stints: rows.map((row, index) => ({
+      stints: publishedRows.map((row, index) => ({
         id: row.stint.id,
         startsAt: new Date(row.startMs as number).toISOString(),
         endsAt: new Date((row.startMs as number) + row.durationMinutes * 60_000).toISOString(),
@@ -2462,7 +2446,7 @@ export default function EventTeamPlanPage() {
       });
     }, PUBLISH_PLAN_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [id, teamId, canManage, inputsLoaded, rows]);
+  }, [id, teamId, canManage, inputsLoaded, publishedRows]);
 
   // The plan as a baseline: every stint's planned start and end, ignoring recorded "Start now"s.
   // null while any stint has no planned time (no timeslot yet).
@@ -2602,6 +2586,8 @@ export default function EventTeamPlanPage() {
     // Every branch below calls an admin-only stint endpoint — a member viewing this page
     // read-only must never trigger it (it would just 403-loop on every render).
     if (!canManage) return;
+    // In race mode, and once the race has started, stints are only added or removed by hand.
+    if (raceMode || raceStarted) return;
     if (!id || !teamId || isFillingRef.current) return;
     // Wait until every plan input has loaded: a half-loaded page (no tank size or driver pace yet)
     // would compute a wrong plan length and write the difference to the database.
@@ -2696,6 +2682,8 @@ export default function EventTeamPlanPage() {
     pitMinutes,
     plannedMinutes,
     autoFillTick,
+    raceMode,
+    raceStarted,
   ]);
 
   const handleAddStint = useCallback(async () => {
@@ -2933,7 +2921,7 @@ export default function EventTeamPlanPage() {
   );
   const plannedForTelemetry = useMemo<PlannedStintSummary[]>(
     () =>
-      (basePlan ?? plan).displayRows.map(({ stint, estLaps, lapTimeSeconds, fuelUsagePerLap, startMs, plannedStartMs }) => ({
+      plan.displayRows.map(({ stint, estLaps, lapTimeSeconds, fuelUsagePerLap, startMs, plannedStartMs }) => ({
         stintId: stint.id,
         driverUserId: stint.driverUserId,
         driverLabel: stint.driverUserId ? (driverNames[stint.driverUserId] ?? 'Unknown driver') : 'No driver',
@@ -2942,7 +2930,7 @@ export default function EventTeamPlanPage() {
         fuelUsagePerLap: fuelUsagePerLap ?? null,
         startMs: plannedStartMs ?? startMs,
       })),
-    [basePlan, plan, driverNames],
+    [plan, driverNames],
   );
   // Pace from earlier races with this car on this track (stored live laps), offered before the race.
   const [paceHistory, setPaceHistory] = useState<TelemetryHistory | null>(null);
@@ -2963,7 +2951,7 @@ export default function EventTeamPlanPage() {
   /** Writes new pace and fuel figures: the team's dry lap time and fuel use, and each listed driver's own.
    * Fuel comes in as MEASURED use per lap and is stored as the normal use before the planned saving. */
   const applyPaceFigures = useCallback(
-    async (teamPace: { lapTime: number | null; fuelPerLap: number | null }, drivers: { userId: string; lapTime: number | null; fuelPerLap: number | null }[]) => {
+    async (teamPace: { lapTime: number | null; fuelPerLap: number | null }, drivers: { userId: string; lapTime: number | null; lapTimeWet?: number | null; fuelPerLap: number | null }[]) => {
       if (!id || !teamId) return;
       const teamInput: { lapTimeDrySeconds?: number; fuelUsagePerLapLiters?: number } = {};
       if (teamPace.lapTime !== null) teamInput.lapTimeDrySeconds = teamPace.lapTime;
@@ -2973,6 +2961,7 @@ export default function EventTeamPlanPage() {
         const ownSave = parseDecimal(driverSettingsByUserId[d.userId]?.fuelSavePercent ?? null);
         await eventTeamDriverSettingsApi.upsert(id, teamId, d.userId, {
           ...(d.lapTime !== null ? { lapTimeDrySeconds: d.lapTime } : {}),
+          ...(d.lapTimeWet != null ? { lapTimeWetSeconds: d.lapTimeWet } : {}),
           ...(d.fuelPerLap !== null ? { fuelUsagePerLapLiters: normalUsageFromMeasured(d.fuelPerLap, ownSave ?? fuelSavePercent) } : {}),
         });
       }
@@ -2981,21 +2970,20 @@ export default function EventTeamPlanPage() {
     [id, teamId, fuelSavePercent, driverSettingsByUserId, loadDriverSettings],
   );
 
-  // "Re-plan from actuals": the preview runs the normal plan calculation with the new lengths and figures.
+  const wetPaces = livePaces.filter((pace) => pace.wet);
+  // "Use live figures": the preview runs the normal plan calculation with the new lengths and figures.
   const [replanPreview, setReplanPreview] = useState<{ preview: ReplanPreview; apply: () => Promise<void> } | null>(null);
   const replanBlockedReason =
-    !replanPace || replanPace.team.lapTime === null
-      ? 'Needs a few clean laps from the car first'
-      : replanPace.team.fuelPerLap === null
-        ? 'Needs two fuel readings in a row from the car first'
-        : tankCapacityLiters === null
-          ? 'Set the tank size first'
-          : null;
+    !replanPace?.drivers.size && wetPaces.length === 0
+      ? 'Needs 3 clean laps from one of your drivers first'
+      : tankCapacityLiters === null
+        ? 'Set the tank size first'
+        : null;
 
   const openReplan = () => {
     if (!id || !teamId || !replanPace || replanBlockedReason || tankCapacityLiters === null) return;
     const { team: measured, drivers: measuredDrivers } = replanPace;
-    const oldPlan = basePlan ?? plan;
+    const oldPlan = plan;
     let currentIndex = -1;
     oldPlan.rows.forEach((row, i) => {
       if (row.stint.actualStartAt) currentIndex = i;
@@ -3003,7 +2991,6 @@ export default function EventTeamPlanPage() {
 
     // The planner sizes every stint that hasn't finished as a full tank at its driver's pace: the same
     // calculation with the measured figures is the new plan. Finished (locked) stints are replayed as they are.
-    const newTeamFuel = normalUsageFromMeasured(measured.fuelPerLap as number, fuelSavePercent);
     const newDriverSettings: Record<string, EventTeamDriverSettings> = { ...driverSettingsByUserId };
     for (const [userId, pace] of measuredDrivers) {
       const existing = driverSettingsByUserId[userId];
@@ -3016,6 +3003,18 @@ export default function EventTeamPlanPage() {
         lapTimeWetSeconds: existing?.lapTimeWetSeconds ?? null,
         fuelUsagePerLapLiters:
           pace.fuelPerLap !== null ? String(normalUsageFromMeasured(pace.fuelPerLap, ownSave ?? fuelSavePercent)) : (existing?.fuelUsagePerLapLiters ?? null),
+        fuelSavePercent: existing?.fuelSavePercent ?? null,
+      };
+    }
+    for (const pace of wetPaces) {
+      const existing = newDriverSettings[pace.userId];
+      newDriverSettings[pace.userId] = {
+        id: existing?.id ?? `preview-${pace.userId}`,
+        eventTeamId: teamId,
+        userId: pace.userId,
+        lapTimeDrySeconds: existing?.lapTimeDrySeconds ?? null,
+        lapTimeWetSeconds: String(pace.lapTime),
+        fuelUsagePerLapLiters: existing?.fuelUsagePerLapLiters ?? null,
         fuelSavePercent: existing?.fuelSavePercent ?? null,
       };
     }
@@ -3033,9 +3032,9 @@ export default function EventTeamPlanPage() {
       partialTyreSeconds,
       weatherPoints,
       driverSettingsByUserId: newDriverSettings,
-      lapTimeDrySeconds: measured.lapTime,
+      lapTimeDrySeconds,
       lapTimeWetSeconds,
-      fuelUsagePerLap: newTeamFuel,
+      fuelUsagePerLap,
       tankCapacityLiters,
       formationLapFuelLiters,
       fuelSavePercent,
@@ -3062,24 +3061,27 @@ export default function EventTeamPlanPage() {
             status: finished ? 'finished' : !moved ? 'unchanged' : index === currentIndex && !raceOver ? 'current' : 'changed',
           };
         }),
-        team: {
-          oldLapTime: lapTimeDrySeconds,
-          newLapTime: measured.lapTime,
-          oldFuel: plannedFuelUsagePerLap,
-          newFuel: measured.fuelPerLap,
-          fuelEstimated: measured.fuelPerLapSource === 'estimated',
-        },
-        drivers: [...measuredDrivers.entries()].map(([userId, pace]) => ({ name: driverNames[userId] ?? 'Driver', lapTime: pace.lapTime, fuelPerLap: pace.fuelPerLap })),
+        fuelEstimated: measured.fuelPerLapSource === 'estimated',
+        drivers: [
+          ...[...measuredDrivers.entries()].map(([userId, pace]) => ({ name: driverNames[userId] ?? 'Driver', lapTime: pace.lapTime, fuelPerLap: pace.fuelPerLap })),
+          ...wetPaces.map((pace) => ({ name: `${driverNames[pace.userId] ?? 'Driver'} (wet)`, lapTime: pace.lapTime, fuelPerLap: pace.fuelPerLap })),
+        ],
         oldStops: Math.max(0, oldPlan.displayRows.length - 1),
         newStops: Math.max(0, preview.displayRows.length - 1),
         needsMoreStints: preview.plannedMinutes < raceLengthMinutes - 0.5,
+        addsStints: !raceMode && !raceStarted,
         leftOverStints: preview.orphanedRows.length,
       },
       // Saving the figures is the whole re-plan: every open plan page recalculates from them.
       apply: () =>
         applyPaceFigures(
-          measured,
-          [...measuredDrivers.entries()].map(([userId, pace]) => ({ userId, lapTime: pace.lapTime, fuelPerLap: pace.fuelPerLap })),
+          // Only the drivers' own figures: the team's stay, so nobody's stints change from someone else's laps.
+          { lapTime: null, fuelPerLap: null },
+          [
+            ...[...measuredDrivers.entries()].map(([userId, pace]) => ({ userId, lapTime: pace.lapTime, fuelPerLap: pace.fuelPerLap })),
+            // Fuel has no separate wet figure yet: only the wet lap time is saved from wet stints.
+            ...wetPaces.map((pace) => ({ userId: pace.userId, lapTime: null, lapTimeWet: pace.lapTime, fuelPerLap: null })),
+          ],
         ),
     });
   };
@@ -3093,6 +3095,98 @@ export default function EventTeamPlanPage() {
         .map((d) => ({ userId: d.userId as string, lapTime: d.lapTime, fuelPerLap: d.fuelPerLap })),
     );
   };
+
+  const liveView = useMemo(() => {
+    if (!livePlan) return null;
+    const original = new Map((baseline?.stints ?? []).map((s) => [s.id, s]));
+    const liveById = new Map(livePlan.displayRows.map((row) => [row.stint.id, row]));
+    let running = -1;
+    stints.forEach((s, i) => {
+      if (s.actualStartAt) running = i;
+    });
+    running = Math.max(running, 0);
+    const viewRows: LiveViewRow[] = stints.map((stint, index) => {
+      const planned = savedPlan.rows[index];
+      const live = liveById.get(stint.id);
+      // The plan as it was at the green flag when it was saved, else as it is worked out now.
+      const saved = original.get(stint.id);
+      const planStartMs = saved ? Date.parse(saved.startsAt) : (planned?.plannedStartMs ?? null);
+      const fullPlanEndMs = saved ? Date.parse(saved.endsAt) : (planned?.plannedEndMs ?? null);
+      // The last stint ends with the race, as in the plan below.
+      const trimmed = targetEndMs !== null && planStartMs !== null && fullPlanEndMs !== null && planStartMs < targetEndMs && fullPlanEndMs > targetEndMs;
+      const planEndMs = trimmed ? targetEndMs : fullPlanEndMs;
+      const liveStartMs = live?.startMs ?? null;
+      return {
+        stintId: stint.id,
+        number: index + 1,
+        driverLabel: stint.driverUserId ? (driverNames[stint.driverUserId] ?? 'Unknown driver') : 'No driver',
+        planStartMs,
+        planEndMs,
+        // At the flag the lap under way is still driven, so a trimmed stint rounds up.
+        planLaps:
+          planStartMs !== null && planEndMs !== null && planned?.lapTimeSeconds
+            ? (trimmed ? Math.ceil : Math.floor)((planEndMs - planStartMs) / 1000 / planned.lapTimeSeconds + (trimmed ? 0 : 0.01))
+            : null,
+        liveStartMs,
+        liveEndMs: live && liveStartMs !== null ? liveStartMs + live.durationMinutes * 60_000 : null,
+        liveLaps: live?.estLaps ?? null,
+        state: index < running ? 'done' : index === running && raceStarted ? 'now' : 'ahead',
+      };
+    });
+    const cover = (result: PlanResult): PlanCover => ({
+      shortMinutes: result.closingIndex === -1 ? Math.max(0, raceLengthMinutes - result.plannedMinutes) : 0,
+      unneeded: result.closingIndex === -1 ? 0 : result.rows.length - 1 - result.closingIndex,
+    });
+    return { rows: viewRows, planCover: cover(savedPlan), liveCover: cover(livePlan) };
+  }, [livePlan, savedPlan, baseline, stints, driverNames, raceStarted, raceLengthMinutes, targetEndMs]);
+
+  // A driver change or refuelling stop nobody has acted on yet: ask about the stint after the running one.
+  const stintPrompt = (() => {
+    const change = telemetry?.stintChange;
+    if (!change || !liveRaceActive || !canManage) return null;
+    let last = -1;
+    stints.forEach((s, i) => {
+      if (s.actualStartAt) last = i;
+    });
+    const running = last >= 0 ? stints[last] : null;
+    // Already answered: the running stint began around that moment or after it.
+    if (running?.actualStartAt && Date.parse(change.at) - Date.parse(running.actualStartAt) < 5 * 60_000) return null;
+    const index = Math.max(last, 0) + 1;
+    const next = stints[index];
+    return next ? { change, next, number: index + 1 } : null;
+  })();
+
+  async function handleStartPrompted() {
+    if (!id || !teamId || !stintPrompt) return;
+    const { change, next } = stintPrompt;
+    setBusy(true);
+    setError(null);
+    try {
+      if (change.driverUserId && change.driverUserId !== next.driverUserId) {
+        await eventTeamStintsApi.update(id, teamId, next.id, { driverUserId: change.driverUserId });
+      }
+      await eventTeamStintsApi.toggleStartNow(id, teamId, next.id, { restart: true, at: change.at });
+      void loadStints();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Failed to start the stint');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDismissPrompt() {
+    if (!id || !teamId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await telemetryApi.dismissStintChange(id, teamId);
+      setTelemetryKey((n) => n + 1);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Something went wrong - please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   // The first stint that hasn't started yet (and wasn't already started by hand) is the one the
   // strategist will press "Start now" on next.
@@ -3397,19 +3491,37 @@ export default function EventTeamPlanPage() {
         ))}
       </dl>
 
+      {stintPrompt && (
+        <StintChangePrompt
+          reason={stintPrompt.change.reason}
+          at={stintPrompt.change.at}
+          driverName={stintPrompt.change.driverName}
+          stintNumber={stintPrompt.number}
+          plannedDriver={
+            stintPrompt.change.driverUserId && stintPrompt.next.driverUserId && stintPrompt.change.driverUserId !== stintPrompt.next.driverUserId
+              ? (driverNames[stintPrompt.next.driverUserId] ?? 'someone else')
+              : null
+          }
+          busy={busy}
+          onStart={() => void handleStartPrompted()}
+          onDismiss={() => void handleDismissPrompt()}
+        />
+      )}
+
       {telemetry?.state && (
         <LiveTelemetryPanel
           telemetry={telemetry}
           planned={plannedForTelemetry}
           onReplan={canManage ? openReplan : undefined}
           replanBlockedReason={replanBlockedReason}
-          raceMode={raceMode}
-          liveNumbers={{
-            enabled: liveNumbersOn,
-            active: liveNumbers !== null,
-            drivers: livePaces.map((pace) => ({ name: driverNames[pace.userId] ?? 'Driver', wet: pace.wet, lapTime: pace.lapTime, fuelPerLap: pace.fuelPerLap })),
-            onToggle: toggleLiveNumbers,
-          }}
+        />
+      )}
+      {liveView && (
+        <LiveViewSection
+          rows={liveView.rows}
+          drivers={livePaces.map((pace) => ({ name: driverNames[pace.userId] ?? 'Driver', wet: pace.wet, lapTime: pace.lapTime, fuelPerLap: pace.fuelPerLap }))}
+          planCover={liveView.planCover}
+          liveCover={liveView.liveCover}
         />
       )}
       {replanPreview && <ReplanModal preview={replanPreview.preview} onConfirm={replanPreview.apply} onClose={() => setReplanPreview(null)} />}

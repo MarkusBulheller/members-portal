@@ -12,8 +12,8 @@ export const eventTeamStintsApi = {
     api.patch<EventTeamStint[]>(`/events/${eventId}/teams/${teamId}/stints/${stintId}/move`, { direction }),
   /** Sets the stint's real start to now, or clears it when it already has one. With `restart` it
    * always sets it to now (for the stint that is running right now). */
-  toggleStartNow: (eventId: string, teamId: string, stintId: string, opts: { restart?: boolean } = {}) =>
-    api.patch<EventTeamStint>(`/events/${eventId}/teams/${teamId}/stints/${stintId}/start-now`, opts.restart ? { restart: true } : {}),
+  toggleStartNow: (eventId: string, teamId: string, stintId: string, opts: { restart?: boolean; at?: string } = {}) =>
+    api.patch<EventTeamStint>(`/events/${eventId}/teams/${teamId}/stints/${stintId}/start-now`, opts.restart ? { restart: true, ...(opts.at ? { at: opts.at } : {}) } : {}),
   /** Drag and drop: puts the stint at a 0-based position; returns the renumbered list. */
   moveTo: (eventId: string, teamId: string, stintId: string, index: number) =>
     api.patch<EventTeamStint[]>(`/events/${eventId}/teams/${teamId}/stints/${stintId}/position`, { index }),

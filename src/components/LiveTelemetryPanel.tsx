@@ -13,7 +13,6 @@ import {
   STALE_AFTER_SECONDS,
   type StintComparison,
 } from '../lib/telemetryView';
-import { MIN_CLEAN_LAPS_LIVE } from '../lib/replan';
 import type { TeamTelemetry } from '../types/telemetry';
 
 function formatClock(ms: number | null): string {
@@ -36,25 +35,13 @@ export default function LiveTelemetryPanel({
   planned,
   onReplan,
   replanBlockedReason = null,
-  liveNumbers,
-  raceMode = true,
 }: {
   telemetry: TeamTelemetry;
   planned: PlannedStintSummary[];
-  /** Opens the re-plan preview; absent for viewers who can't change the plan. */
+  /** Opens the preview for saving the measured figures; absent for viewers who can't change the plan. */
   onReplan?: () => void;
-  /** Why re-planning isn't possible yet, if it isn't. */
+  /** Why that isn't possible yet, if it isn't. */
   replanBlockedReason?: string | null;
-  /** The switch that lets the plan use the lap time and fuel use measured so far (saves nothing). */
-  liveNumbers?: {
-    enabled: boolean;
-    active: boolean;
-    /** Each driver's measured pace per conditions that the plan uses for their own stints. */
-    drivers: { name: string; wet: boolean; lapTime: number; fuelPerLap: number | null }[];
-    onToggle: (on: boolean) => void;
-  };
-  /** Race mode of the team: only then do stints start by themselves at a driver change or a stop. */
-  raceMode?: boolean;
 }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -113,43 +100,14 @@ export default function LiveTelemetryPanel({
             type="button"
             onClick={onReplan}
             disabled={replanBlockedReason !== null}
-            title={replanBlockedReason ?? 'Size the stints still to come with the lap times and fuel use measured so far'}
+            title={replanBlockedReason ?? "Save the measured lap times and fuel use to the drivers' settings"}
             className="btn-secondary btn-sm"
           >
-            Re-plan from actuals
+            Use live figures
           </button>
         )}
         </div>
       </div>
-
-      {liveNumbers && (
-        <label className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[13px]">
-          <input
-            type="checkbox"
-            checked={liveNumbers.enabled}
-            onChange={(e) => liveNumbers.onToggle(e.target.checked)}
-            className="h-4 w-4 accent-[var(--color-w2w-red)]"
-          />
-          <span className="font-semibold text-ds-ink">Plan uses live numbers</span>
-          <span className="text-ds-muted">
-            {!liveNumbers.enabled
-              ? 'Off: the plan uses the saved lap time and fuel use.'
-              : !session.isRace
-                ? `Waiting for a race session: the car is in "${session.type}" right now.`
-                : liveNumbers.active
-                ? `Each driver's stints still to come use their own numbers measured so far, only in the same conditions: ${liveNumbers.drivers
-                    .map((d) => `${d.name} (${d.wet ? 'wet' : 'dry'}) ${formatLapTime(d.lapTime)}${d.fuelPerLap !== null ? `, ${formatLiters(d.fuelPerLap, 2)} per lap` : ''}`)
-                    .join('; ')}. Everyone else keeps the saved numbers. Nothing is saved.`
-                : `On: a driver's stints use their own measured numbers once they have ${MIN_CLEAN_LAPS_LIVE} clean laps in the same conditions (dry or wet).`}
-          </span>
-        </label>
-      )}
-
-      {session.isRace && !raceMode && (
-        <p className="m-0 text-[13px] text-ds-muted">
-          Race mode is off, so the next stint is not started by itself when the driver changes or the car comes out of a stop. Switch Race mode on at the top of the page.
-        </p>
-      )}
 
       <dl className="m-0 grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(130px, 100%), 1fr))' }}>
         {tiles.map((tile) => (
