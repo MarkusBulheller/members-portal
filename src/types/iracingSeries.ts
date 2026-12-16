@@ -44,3 +44,27 @@ export interface IracingCarUsageStat {
   entryCount: number;
   updatedAt: string;
 }
+
+export interface IracingPaceFigure {
+  lapMs: number;
+  /** Driver results (one per driver per race) behind the average. */
+  count: number;
+}
+
+export interface IracingPaceWeek {
+  seasonId: number;
+  raceWeekNum: number;
+  races: number;
+  wetRaces: number;
+  entries: {
+    /** 1600 = 1600 to 1699. */
+    irating: number;
+    wet: boolean;
+    carClass: string;
+    /** null = the whole class. */
+    carId: number | null;
+    carName: string | null;
+    race: IracingPaceFigure | null;
+    quali: IracingPaceFigure | null;
+  }[];
+}

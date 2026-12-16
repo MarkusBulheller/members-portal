@@ -4,6 +4,7 @@ import DateField from '../../components/DateField';
 import DriverShareChart from '../../components/DriverShareChart';
 import GenerateEventsFromSeriesPanel from '../../components/GenerateEventsFromSeriesPanel';
 import HourlyForecastBars from '../../components/HourlyForecastBars';
+import SeriesPaceSection from '../../components/SeriesPaceSection';
 import { useAuth } from '../../context/AuthContext';
 import { iracingSeriesApi } from '../../lib/api/iracingSeries';
 import { ApiError } from '../../lib/api';
@@ -107,6 +108,7 @@ function SeriesDetail({ seasonId }: { seasonId: string }) {
     [season],
   );
   const weeks = useMemo(() => (season?.schedule ?? []).map(summarizeRaceWeek), [season]);
+  const paceWeeks = useMemo(() => parseSeriesWeeks(season?.schedule ?? []), [season]);
 
   function toggleWeek(raceWeekNum: number | null) {
     if (raceWeekNum === null || !season) return;
@@ -351,6 +353,8 @@ function SeriesDetail({ seasonId }: { seasonId: string }) {
           onCreated={(count) => setJustCreated(count)}
         />
       )}
+
+      <SeriesPaceSection key={season.seasonId} seasonId={season.seasonId} weeks={paceWeeks} tracked={season.trackCarUsage} />
 
       <section aria-labelledby="wk-title" className="cut bg-ds-panel pb-1.5 pt-5">
         <div className="flex flex-col gap-1 px-5 pb-3">
